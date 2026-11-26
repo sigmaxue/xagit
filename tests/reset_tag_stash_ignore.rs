@@ -328,3 +328,24 @@ fn gitignore_suffixes() {
     press(&mut app, &["i", "u"]);
     assert_eq!(out(&g, &["ls-files", "-v", "file.txt"]), "h file.txt");
 }
+
+/// `z -u z` with more untracked files than one `update-index` batch: the
+/// paths are sent in chunks so a large repository does not hit ARG_MAX
+/// (which used to fail with "Cannot save the current worktree state").
+#[test]
+fn stash_include_untracked_batches_paths() {
+    let (_td, g) = repo();
+    for i in 0..450 {
+        write(&g, &format!("u{i:04}.txt"), "untracked\n");
+    }
+    write(&g, "file.txt", "changed\n");
+    let mut app = App::new(g.clone());
+    app.script_answers(&["many"]);
+    // the -u switch (two keys: "-" "u") = --include-untracked
+    press(&mut app, &["z", "-", "u", "z"]);
+    assert_eq!(stash_list(&g), ["many"]);
+    assert_eq!(out(&g, &["status", "--porcelain"]), "");
+    // the stash has an untracked-files parent holding all of them
+    let files = out(&g, &["ls-tree", "-r", "--name-only", "stash@{0}^3"]);
+    assert!(files.lines().count() >= 450, "untracked parent: {} files", files.lines().count());
+}

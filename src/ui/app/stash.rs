@@ -170,10 +170,29 @@ impl App {
     }
 
     /// magit-update-files: FILES added to or removed from the index.
-    fn update_files(&self, env: &[(&str, &str)], files: &[String]) -> bool {
-        let mut a = vec!["update-index", "--add", "--remove", "--ignore-skip-worktree-entries", "--"];
-        a.extend(files.iter().map(String::as_str));
-        self.git.git_output_env(env, &a).is_ok_and(|o| o.status.success())
+    /// Returns Err with git's own message, so a failure is diagnosable
+    /// instead of the generic "Cannot save ...".  FILES are sent in
+    /// batches: a single command line with every path can exceed ARG_MAX
+    /// (or the OS per-argument limit) in a large repository, which made
+    /// `z -u z` fail with "Cannot save the current worktree state".
+    fn update_files(&self, env: &[(&str, &str)], files: &[String]) -> Result<(), String> {
+        // magit-update-files uses plain `update-index --add --remove --`
+        // (the --ignore-skip-worktree-entries flag belongs to magit-wip,
+        // not to stash).
+        const BATCH: usize = 200;
+        for chunk in files.chunks(BATCH) {
+            let mut a = vec!["update-index", "--add", "--remove", "--"];
+            a.extend(chunk.iter().map(String::as_str));
+            match self.git.git_output_env(env, &a) {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => {
+                    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                    return Err(if err.is_empty() { "git update-index failed".into() } else { err });
+                }
+                Err(e) => return Err(format!("{e:#}")),
+            }
+        }
+        Ok(())
     }
 
     /// magit-untracked-files: ignored ones too with ALL.
@@ -214,13 +233,12 @@ impl App {
                 let file = temp(0);
                 let path = file.to_string_lossy().into_owned();
                 let env = [("GIT_INDEX_FILE", path.as_str())];
-                let res = if self.update_files(&env, &files) {
-                    self.stash_commit_tree(&env, &format!("untracked files on {summary}"), &[])
-                } else {
-                    Err(anyhow::anyhow!(""))
+                let res = match self.update_files(&env, &files) {
+                    Ok(()) => self.stash_commit_tree(&env, &format!("untracked files on {summary}"), &[]),
+                    Err(e) => Err(anyhow::anyhow!("{e}")),
                 };
                 let _ = std::fs::remove_file(&file);
-                untracked_commit = Some(res.map_err(|_| anyhow::anyhow!("Cannot save the untracked files"))?);
+                untracked_commit = Some(res.map_err(|e| anyhow::anyhow!("Cannot save the untracked files: {e:#}"))?);
             }
         }
         // magit-with-temp-index INDEX "-m"
@@ -238,14 +256,13 @@ impl App {
                     .filter(|f| !f.is_empty())
                     .map(str::to_string)
                     .collect();
-                if !self.update_files(&env, &changed) {
-                    bail!("Cannot save the current worktree state");
-                }
+                self.update_files(&env, &changed)
+                    .map_err(|e| anyhow::anyhow!("Cannot save the current worktree state: {e}"))?;
             }
             let mut parents = vec![head.as_str(), index_commit.as_str()];
             parents.extend(untracked_commit.as_deref());
             self.stash_commit_tree(&env, message, &parents)
-                .map_err(|_| anyhow::anyhow!("Cannot save the current worktree state"))
+                .map_err(|e| anyhow::anyhow!("Cannot save the current worktree state: {e:#}"))
         })();
         let _ = std::fs::remove_file(&file);
         res
