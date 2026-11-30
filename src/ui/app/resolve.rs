@@ -148,7 +148,7 @@ B        keep the base version (diff3 conflicts only; whole conflict)
 !        recompute the differences from the file on disk
 The top shows the sequence of the rebase / cherry-pick / revert / am, as in
 the status buffer: join (the step being resolved), pick (still to apply),
-done and onto; a long one is cut around the current step with "… N more".
+done and onto; a long one is cut around the current step with \"… N more\".
 The bottom window (C) shows the merge result as it will be saved: the
 current difference is highlighted, undecided ones still show their markers.
 
