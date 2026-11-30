@@ -741,13 +741,13 @@ impl App {
 
     /// The rows of the operation's sequence shown above the A/B window, so
     /// the step being resolved (join / stop), what is still to pick and the
-    /// onto commit stay in view: at most a third of the window.  A longer
+    /// onto commit stay in view: at most half of the window.  A longer
     /// sequence is cut around the current step with "… N more" rows.
     fn resolve_preface(ed: &ResolveEdit, top_h: usize) -> Vec<(String, Face)> {
         if ed.sequence.len() < 2 || top_h < 8 {
             return Vec::new();
         }
-        let total = (top_h / 3).clamp(3, 8);
+        let total = (top_h / 2).clamp(4, 12);
         if ed.sequence.len() <= total {
             return ed.sequence.clone();
         }
@@ -758,14 +758,22 @@ impl App {
             _ => (lines, None),
         };
         let room = total - 1 - usize::from(onto.is_some());
-        let w = room.saturating_sub(2).max(1).min(body.len());
         let current = ["join", "stop", "like", "work", "goal", "same", "gone", "void"];
         let cur = body
             .iter()
             .position(|(t, _)| current.contains(&t.split(' ').next().unwrap_or("")))
             .unwrap_or(body.len().saturating_sub(1));
-        let start = cur.saturating_sub(w / 2).min(body.len() - w);
-        let end = start + w;
+        // the widest window around the current step that still leaves a
+        // row for each "… N more" marker it needs
+        let (mut start, mut end) = (0, body.len().min(room));
+        for w in (1..=room.min(body.len())).rev() {
+            let s0 = cur.saturating_sub(w / 2).min(body.len() - w);
+            let e0 = s0 + w;
+            if w + usize::from(s0 > 0) + usize::from(e0 < body.len()) <= room {
+                (start, end) = (s0, e0);
+                break;
+            }
+        }
         if start > 0 {
             rows.push((format!("… {start} more"), Face::Dim));
         }

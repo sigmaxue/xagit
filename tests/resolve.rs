@@ -727,13 +727,14 @@ fn a_long_sequence_is_cut_around_the_current_step() {
     let (_td, g) = long_rebase();
     let mut app = App::new(g);
     open(&mut app);
-    // a small window: a third of the A/B part is left for the sequence
+    // a small window: half of the A/B part is left for the sequence
     let view: Vec<String> = app.resolve_view(24, 100).into_iter().map(|(t, _)| t).collect();
     let head: Vec<&str> = view.iter().take(6).map(|l| l.trim()).collect();
     assert_eq!(head[0], "Rebasing topic onto master", "{head:?}");
     assert!(head.iter().any(|l| l.starts_with("join ") && l.ends_with(" t3")), "{head:?}");
     assert!(head.iter().any(|l| l.starts_with("onto ") && l.ends_with(" m")), "{head:?}");
     assert!(head.iter().any(|l| l.starts_with("… ") && l.ends_with(" more")), "{head:?}");
+    assert!(head.iter().any(|l| l.starts_with("pick ")), "{head:?}");
     // a tall window shows every step: 2 picks, the conflict, 2 done, onto
     let all: Vec<String> = app.resolve_view(100, 100).into_iter().map(|(t, _)| t).collect();
     let words: Vec<&str> = all.iter().take(8).map(|l| l.trim().split(' ').next().unwrap_or("")).collect();
