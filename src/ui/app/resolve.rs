@@ -70,6 +70,9 @@ pub struct ResolveEdit {
     pub c_base: Vec<String>,
     /// the lines copied with M-w, yanked into C with C-y
     pub kill: String,
+    /// the sequence of the operation in progress (the status buffer's
+    /// "Rebasing A onto B" with its pick / join / done / onto lines)
+    pub sequence: Vec<(String, Face)>,
 }
 
 impl ResolveEdit {
@@ -143,6 +146,9 @@ the columns shows A / B / + / ? for each line. A partly decided conflict
 keeps its markers until every line has a decision.
 B        keep the base version (diff3 conflicts only; whole conflict)
 !        recompute the differences from the file on disk
+The top shows the sequence of the rebase / cherry-pick / revert / am, as in
+the status buffer: join (the step being resolved), pick (still to apply),
+done and onto; a long one is cut around the current step with "… N more".
 The bottom window (C) shows the merge result as it will be saved: the
 current difference is highlighted, undecided ones still show their markers.
 
@@ -223,6 +229,7 @@ impl App {
             c: None,
             c_base: Vec::new(),
             kill: String::new(),
+            sequence: crate::ui::view::sequence_rows(&self.git),
         });
         self.setup_buffer(BufferMode::Resolve, Vec::new());
         self.set_msg("Type ? for help (n/p move, a/b/+ choose, * for line-wise, q to finish)");
@@ -449,7 +456,9 @@ impl App {
             parsed.swap_sides();
         }
         let n = parsed.regions.len();
+        let sequence = crate::ui::view::sequence_rows(&self.git);
         let ed = self.resolve.as_mut().unwrap();
+        ed.sequence = sequence;
         ed.file = parsed;
         ed.cursor = ed.cursor.min(n - 1);
         ed.row = 0;
@@ -725,7 +734,47 @@ impl App {
     fn view_body_h(&self) -> isize {
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         let body = (h as usize).saturating_sub(3).max(1);
-        Self::resolve_split(body).0.max(1) as isize
+        let top_h = Self::resolve_split(body).0;
+        let pre = self.resolve.as_ref().map_or(0, |e| Self::resolve_preface(e, top_h).len());
+        top_h.saturating_sub(pre).max(1) as isize
+    }
+
+    /// The rows of the operation's sequence shown above the A/B window, so
+    /// the step being resolved (join / stop), what is still to pick and the
+    /// onto commit stay in view: at most a third of the window.  A longer
+    /// sequence is cut around the current step with "… N more" rows.
+    fn resolve_preface(ed: &ResolveEdit, top_h: usize) -> Vec<(String, Face)> {
+        if ed.sequence.len() < 2 || top_h < 8 {
+            return Vec::new();
+        }
+        let total = (top_h / 3).clamp(3, 8);
+        if ed.sequence.len() <= total {
+            return ed.sequence.clone();
+        }
+        let mut rows = vec![ed.sequence[0].clone()];
+        let lines = &ed.sequence[1..];
+        let (body, onto) = match lines.split_last() {
+            Some((l, b)) if l.0.starts_with("onto ") => (b, Some(l.clone())),
+            _ => (lines, None),
+        };
+        let room = total - 1 - usize::from(onto.is_some());
+        let w = room.saturating_sub(2).max(1).min(body.len());
+        let current = ["join", "stop", "like", "work", "goal", "same", "gone", "void"];
+        let cur = body
+            .iter()
+            .position(|(t, _)| current.contains(&t.split(' ').next().unwrap_or("")))
+            .unwrap_or(body.len().saturating_sub(1));
+        let start = cur.saturating_sub(w / 2).min(body.len() - w);
+        let end = start + w;
+        if start > 0 {
+            rows.push((format!("… {start} more"), Face::Dim));
+        }
+        rows.extend(body[start..end].iter().cloned());
+        if end < body.len() {
+            rows.push((format!("… {} more", body.len() - end), Face::Dim));
+        }
+        rows.extend(onto);
+        rows
     }
 
     /// Free vertical scroll by DELTA display rows (down when DOWN).
@@ -1044,7 +1093,27 @@ impl App {
         let (top_h, c_h) = Self::resolve_split(body);
         let total = rows.len();
         let top = ed.top.min(total.saturating_sub(1));
-        let mut visible: Vec<Row> = rows.into_iter().skip(top).take(top_h).collect();
+        let preface = Self::resolve_preface(ed, top_h);
+        let view_h = top_h.saturating_sub(preface.len());
+        let mut visible: Vec<Row> = Vec::new();
+        for (text, face) in &preface {
+            // the type word (pick, join, onto ...) in its sequence face
+            let mut row = Row::new(Style::default());
+            if *face == Face::SectionHeading {
+                row.push(format!("  {text}"), t.style(*face));
+            } else {
+                let (word, rest) = text.split_once(' ').unwrap_or((text.as_str(), ""));
+                if word == "…" {
+                    row.push(format!("  {text}"), t.style(*face));
+                } else {
+                    row.push("  ", Style::default());
+                    row.push(word.to_string(), t.style(*face));
+                    row.push(format!(" {rest}"), t.style(Face::Default));
+                }
+            }
+            visible.push(row);
+        }
+        visible.extend(rows.into_iter().skip(top).take(view_h));
         if c_h > 0 {
             while visible.len() < top_h {
                 visible.push(Row::text(String::new(), Style::default()));

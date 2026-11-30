@@ -888,8 +888,15 @@ fn sequence_tail(g: &Git, stop: Option<String>, onto: Option<String>, orig: Opti
 
 /// magit-insert-rebase-sequence
 fn insert_rebase_sequence(b: &mut Builder, g: &Git) {
+    if let Some((title, lines)) = rebase_sequence(g) {
+        sequence_section(b, "rebase-sequence", title, &lines);
+    }
+}
+
+/// The title and lines of the rebase section: None without a rebase.
+fn rebase_sequence(g: &Git) -> Option<(String, Vec<SeqLine>)> {
     if !g.rebase_in_progress() {
-        return;
+        return None;
     }
     let mergep = g.gitdir.join("rebase-merge").is_dir();
     let dir = if mergep { "rebase-merge" } else { "rebase-apply" };
@@ -948,7 +955,7 @@ fn insert_rebase_sequence(b: &mut Builder, g: &Git) {
         }
         lines.extend(sequence_tail(g, stop, onto_rev, None));
     }
-    sequence_section(b, "rebase-sequence", format!("Rebasing {name} onto {onto_name}"), &lines);
+    Some((format!("Rebasing {name} onto {onto_name}"), lines))
 }
 
 fn sequence_section(b: &mut Builder, ident: &str, title: String, lines: &[SeqLine]) {
@@ -988,8 +995,14 @@ fn am_patches(g: &Git) -> Vec<std::path::PathBuf> {
 
 /// magit-insert-am-sequence
 fn insert_am_sequence(b: &mut Builder, g: &Git) {
+    if let Some((title, lines)) = am_sequence(g) {
+        sequence_section(b, "rebase-sequence", title, &lines);
+    }
+}
+
+fn am_sequence(g: &Git) -> Option<(String, Vec<SeqLine>)> {
     if !g.am_in_progress() {
-        return;
+        return None;
     }
     let mut patches = am_patches(g);
     patches.reverse();
@@ -1017,14 +1030,20 @@ fn insert_am_sequence(b: &mut Builder, g: &Git) {
         i -= 1;
     }
     lines.extend(sequence_tail(g, None, Some("ORIG_HEAD".into()), None));
-    sequence_section(b, "rebase-sequence", "Applying patches".into(), &lines);
+    Some(("Applying patches".into(), lines))
 }
 
 /// magit-insert-sequencer-sequence
 fn insert_sequencer_sequence(b: &mut Builder, g: &Git) {
+    if let Some((title, lines)) = sequencer_sequence(g) {
+        sequence_section(b, "sequence", title, &lines);
+    }
+}
+
+fn sequencer_sequence(g: &Git) -> Option<(String, Vec<SeqLine>)> {
     let picking = g.cherry_in_progress();
     if !picking && !g.revert_in_progress() {
-        return;
+        return None;
     }
     let mut lines = Vec::new();
     let todo = file_lines(g, "sequencer/todo");
@@ -1041,7 +1060,20 @@ fn insert_sequencer_sequence(b: &mut Builder, g: &Git) {
     let onto = file_line(g, "sequencer/head");
     lines.extend(sequence_tail(g, stop, onto, None));
     let title = if picking { "Cherry Picking" } else { "Reverting" };
-    sequence_section(b, "sequence", title.into(), &lines);
+    Some((title.into(), lines))
+}
+
+/// The sequence section of the operation in progress as plain rows (the
+/// title, then the pick / join / done / onto lines with the face of their
+/// type word), for the views that show a conflict out of the status buffer.
+/// Empty without a rebase, cherry-pick, revert or am in progress.
+pub fn sequence_rows(g: &Git) -> Vec<(String, Face)> {
+    let Some((title, lines)) = rebase_sequence(g).or_else(|| am_sequence(g)).or_else(|| sequencer_sequence(g)) else {
+        return Vec::new();
+    };
+    let mut rows = vec![(title, Face::SectionHeading)];
+    rows.extend(lines.into_iter().map(|(_, text, face)| (text, face)));
+    rows
 }
 
 /// magit-insert-bisect-output / -rest / -log

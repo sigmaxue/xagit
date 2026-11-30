@@ -667,3 +667,90 @@ fn cancelling_asks_about_hand_edits() {
     assert_ne!(app.mode(), &BufferMode::Resolve);
     assert_eq!(read(&g, "f.txt"), before);
 }
+
+// ---- the rebase sequence (pick / join / onto) stays in view ----
+
+/// topic with 5 commits rebased onto master; the 3rd conflicts.
+fn long_rebase() -> (TempDir, Git) {
+    let (td, g) = scratch_repo();
+    git(&g, &["config", "user.name", "t"]);
+    git(&g, &["config", "user.email", "t@t"]);
+    git(&g, &["config", "merge.conflictStyle", "merge"]);
+    write(&g, "f.txt", "base\n");
+    git(&g, &["add", "."]);
+    git(&g, &["commit", "-q", "-m", "base"]);
+    git(&g, &["checkout", "-q", "-b", "topic"]);
+    for i in 1..=5 {
+        if i == 3 {
+            write(&g, "f.txt", "topic\n");
+            git(&g, &["commit", "-q", "-am", "t3"]);
+        } else {
+            write(&g, &format!("t{i}.txt"), "x\n");
+            git(&g, &["add", "."]);
+            git(&g, &["commit", "-q", "-m", &format!("t{i}")]);
+        }
+    }
+    git(&g, &["checkout", "-q", "master"]);
+    write(&g, "f.txt", "master\n");
+    git(&g, &["commit", "-q", "-am", "m"]);
+    git(&g, &["checkout", "-q", "topic"]);
+    let _ = g.git_string(&["rebase", "master"]);
+    assert!(g.rebase_in_progress());
+    (td, g)
+}
+
+#[test]
+fn the_rebase_sequence_is_shown_above_the_columns() {
+    let (_td, g) = conflict_repo();
+    let mut app = App::new(g);
+    open(&mut app);
+    let view = app.resolve_view(40, 100);
+    let texts: Vec<&str> = view.iter().map(|(t, _)| t.as_str()).collect();
+    // the status buffer's section: title, the stopped commit, onto
+    assert_eq!(texts[0].trim(), "Rebasing topic onto master", "{texts:?}");
+    assert!(texts[1].trim_start().starts_with("join ") && texts[1].ends_with(" topic"), "{texts:?}");
+    assert!(texts[2].trim_start().starts_with("onto ") && texts[2].ends_with(" master"), "{texts:?}");
+    // the type words carry their sequence faces
+    let theme = Theme::default();
+    let face_of = |row: usize, word: &str| {
+        view[row].1.iter().find(|(s, _)| s == word).map(|(_, st)| *st)
+    };
+    assert_eq!(face_of(1, "join"), Some(theme.style(Face::SequencePart)));
+    // the conflict is on the first commit: HEAD is still the onto commit
+    assert_eq!(face_of(2, "onto"), Some(theme.style(Face::SequenceHead)));
+    // the file follows, with its conflict
+    assert!(texts.iter().any(|l| l.contains("MASTER line") && l.contains("│")), "{texts:?}");
+}
+
+#[test]
+fn a_long_sequence_is_cut_around_the_current_step() {
+    let (_td, g) = long_rebase();
+    let mut app = App::new(g);
+    open(&mut app);
+    // a small window: a third of the A/B part is left for the sequence
+    let view: Vec<String> = app.resolve_view(24, 100).into_iter().map(|(t, _)| t).collect();
+    let head: Vec<&str> = view.iter().take(6).map(|l| l.trim()).collect();
+    assert_eq!(head[0], "Rebasing topic onto master", "{head:?}");
+    assert!(head.iter().any(|l| l.starts_with("join ") && l.ends_with(" t3")), "{head:?}");
+    assert!(head.iter().any(|l| l.starts_with("onto ") && l.ends_with(" m")), "{head:?}");
+    assert!(head.iter().any(|l| l.starts_with("… ") && l.ends_with(" more")), "{head:?}");
+    // a tall window shows every step: 2 picks, the conflict, 2 done, onto
+    let all: Vec<String> = app.resolve_view(100, 100).into_iter().map(|(t, _)| t).collect();
+    let words: Vec<&str> = all.iter().take(8).map(|l| l.trim().split(' ').next().unwrap_or("")).collect();
+    assert_eq!(&words[1..], ["pick", "pick", "join", "done", "done", "onto", "▌"], "{all:?}");
+}
+
+#[test]
+fn no_sequence_without_a_rebase() {
+    let (_td, g) = conflict_repo();
+    let mut app = App::new(g.clone());
+    open(&mut app);
+    // the sequence is read when the view opens: a merge has none
+    git(&g, &["rebase", "--abort"]);
+    git(&g, &["checkout", "-q", "master"]);
+    let _ = g.git_string(&["merge", "topic"]);
+    let mut merge = App::new(g);
+    open(&mut merge);
+    let first = merge.resolve_view(40, 100).into_iter().next().unwrap().0;
+    assert!(!first.contains("Rebasing") && !first.contains("onto"), "{first}");
+}
