@@ -102,6 +102,7 @@ let g:xagit_height      = 0.85       " fraction of &lines
 let g:xagit_min_width   = 60
 let g:xagit_min_height  = 18
 let g:xagit_dir         = ''         " '' = current file's dir; or a string, or a Funcref -> path
+let g:xagit_vim_keys    = 1          " Vim keys in the conflict resolution view (XAGIT_VIM_KEYS=1); 0 = Ediff keys
 ```
 
 xagit's own environment variables (`XAGIT_COLOR`, `XAGIT_THEME`,

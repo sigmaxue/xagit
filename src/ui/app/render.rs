@@ -237,6 +237,31 @@ impl App {
             ]
         } else if self.mode == BufferMode::Resolve && self.resolve.as_ref().is_some_and(|e| e.chooser) {
             &[("1/2/3", "page A/B/C"), ("C-g/q", "cancel")]
+        } else if self.mode == BufferMode::Resolve && self.resolve.as_ref().is_some_and(|e| e.vim && e.vim_insert) {
+            &[("Esc", "normal"), ("C-r", "put yank"), ("C-w", "del word"), ("C-c C-c", "save")]
+        } else if self.mode == BufferMode::Resolve
+            && self.resolve.as_ref().is_some_and(|e| e.vim && e.page == Some(super::resolve::ResolvePage::C))
+        {
+            &[
+                ("i/a/o", "insert"),
+                ("dd/yy/p", "line"),
+                ("u", "undo"),
+                ("C-w h/l", "page A/B"),
+                (":w", "save"),
+                (":q!", "cancel"),
+                ("?", "help"),
+            ]
+        } else if self.mode == BufferMode::Resolve && self.resolve.as_ref().is_some_and(|e| e.vim) {
+            &[
+                ("]c/[c", "conflict"),
+                ("a/b/+", "ours/theirs/both"),
+                ("j/k", "line"),
+                ("C-d/C-u", "half page"),
+                ("C-w h/l/j", "page"),
+                (":w", "save"),
+                (":q!", "cancel"),
+                ("?", "help"),
+            ]
         } else if self.mode == BufferMode::Resolve {
             &[
                 ("a/b/d", "ours/theirs/both"),

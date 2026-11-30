@@ -12,6 +12,7 @@
 //! magit-published-branches origin/master origin/main
 //! transient-show-common-commands t
 //! magit-delete-by-moving-to-trash nil
+//! xagit-resolve-vim-keys t
 //! trash-directory ~/.trash
 //! magit-wip-mode t
 //! magit-wip-merge-branch nil
@@ -110,6 +111,11 @@ pub struct Options {
     pub delete_by_moving_to_trash: bool,
     /// trash-directory: None is the system's trash
     pub trash_directory: Option<std::path::PathBuf>,
+    /// xagit-resolve-vim-keys: the conflict resolution view uses Vim keys
+    /// (hjkl, gg/G, C-d/C-u, ]c/[c, and a modal page C).  Also enabled by
+    /// the XAGIT_VIM_KEYS environment variable (the Vim/Neovim plugin sets
+    /// it at startup); C-c v in the view switches at run time.
+    pub resolve_vim_keys: bool,
     /// magit-wip-mode
     pub wip_mode: bool,
     /// magit-wip-namespace and magit-wip-merge-branch
@@ -205,6 +211,7 @@ impl Default for Options {
             show_common_commands: false,
             delete_by_moving_to_trash: true,
             trash_directory: None,
+            resolve_vim_keys: false,
             wip_mode: false,
             wip: crate::git::wip::Wip::default(),
             disabled_command_function: true,
@@ -314,6 +321,7 @@ impl Options {
                 }
                 "transient-show-common-commands" => boolean(&values).map(|b| o.show_common_commands = b).err(),
                 "magit-delete-by-moving-to-trash" => boolean(&values).map(|b| o.delete_by_moving_to_trash = b).err(),
+                "xagit-resolve-vim-keys" => boolean(&values).map(|b| o.resolve_vim_keys = b).err(),
                 "trash-directory" => match values.as_slice() {
                     ["nil"] => {
                         o.trash_directory = None;

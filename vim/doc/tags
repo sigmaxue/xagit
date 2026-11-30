@@ -3,6 +3,7 @@ g:xagit_dir	xagit.txt	/*g:xagit_dir*
 g:xagit_height	xagit.txt	/*g:xagit_height*
 g:xagit_min_height	xagit.txt	/*g:xagit_min_height*
 g:xagit_min_width	xagit.txt	/*g:xagit_min_width*
+g:xagit_vim_keys	xagit.txt	/*g:xagit_vim_keys*
 g:xagit_width	xagit.txt	/*g:xagit_width*
 xagit-config	xagit.txt	/*xagit-config*
 xagit-contents	xagit.txt	/*xagit-contents*

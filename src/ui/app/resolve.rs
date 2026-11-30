@@ -21,6 +21,8 @@ use super::*;
 use crate::ui::commit_msg::Message;
 use crate::ui::resolve::{Choice, ResolveFile};
 
+mod vim;
+
 /// The page selected from the C-x o chooser: A and B are the two versions,
 /// C the merge result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +77,14 @@ pub struct ResolveEdit {
     pub c_base: Vec<String>,
     /// the lines copied with M-w, yanked into C with C-y
     pub kill: String,
+    /// Vim keys (xagit-resolve-vim-keys / XAGIT_VIM_KEYS, C-c v toggles)
+    pub vim: bool,
+    /// Vim: page C is in Insert mode (else Normal)
+    pub vim_insert: bool,
+    /// Vim: the prefix typed so far (g, ], [, Z, d, y, c, r, C-w)
+    pub vim_pending: String,
+    /// Vim: the count typed before a command (0: none)
+    pub vim_count: usize,
 }
 
 impl ResolveEdit {
@@ -237,9 +247,17 @@ impl App {
             c: None,
             c_base: Vec::new(),
             kill: String::new(),
+            vim: self.options.resolve_vim_keys,
+            vim_insert: false,
+            vim_pending: String::new(),
+            vim_count: 0,
         });
         self.setup_buffer(BufferMode::Resolve, Vec::new());
-        self.set_echo("Type ? for help (n/p move, a/b/+ choose, * for line-wise, q to finish)");
+        self.set_echo(if self.options.resolve_vim_keys {
+            "Vim keys: ]c/[c conflict, j/k scroll, a/b/+ choose, C-w h/l/j page, :w save, :q! cancel, ? help"
+        } else {
+            "Type ? for help (n/p move, a/b/+ choose, * for line-wise, q to finish)"
+        });
         Ok(true)
     }
 
@@ -384,6 +402,13 @@ impl App {
     }
 
     /// The view's current scroll position (tests).
+    /// The mode line's position text of the view (with the Vim mode tag).
+    pub fn resolve_position_text(&self) -> Option<String> {
+        let ed = self.resolve.as_ref()?;
+        let n = ed.file.regions.len();
+        Some(Self::resolve_position(ed, format!("{}/{}", (ed.cursor + 1).min(n), n)))
+    }
+
     pub fn resolve_top(&self) -> Option<usize> {
         self.resolve.as_ref().map(|e| e.top)
     }
@@ -541,6 +566,8 @@ impl App {
             match (key.ctrl, key.code.as_str()) {
                 (true, "c") => self.resolve_finish()?,
                 (true, "k") => self.resolve_cancel()?,
+                // C-c v: switch between the Vim and the Emacs/Ediff keys
+                (false, "v") => self.resolve_toggle_vim(),
                 _ => self.set_echo(&format!("C-c {} is undefined", key.label())),
             }
             return Ok(true);
@@ -548,6 +575,11 @@ impl App {
         if key.ctrl && key.code == "c" {
             self.resolve.as_mut().unwrap().cc = true;
             self.set_echo("C-c-");
+            return Ok(true);
+        }
+        // the Vim layer: page C entirely, other pages fall back to the
+        // Ediff keys below for what it does not bind (a/b/+/r, n/p, ...)
+        if self.resolve.as_ref().unwrap().vim && self.resolve_vim_key(key)? {
             return Ok(true);
         }
         let page = self.resolve.as_ref().unwrap().page;
@@ -597,10 +629,7 @@ impl App {
             (false, "B") => self.resolve_set(Choice::Base),
             (false, "r" | "u") => self.resolve_choose(Choice::Undecided),
             (false, "!") => self.resolve_reload()?,
-            (false, "?") | (true, "h") => {
-                self.view_text = Some(("Resolve conflicts".into(), HELP.into()));
-                self.view_scroll = 0;
-            }
+            (false, "?") | (true, "h") => self.resolve_show_help(),
             (false, "q") => self.resolve_quit()?,
             _ => self.set_echo(&format!("{} is undefined", key.label())),
         }
@@ -621,27 +650,51 @@ impl App {
             }
             _ => return self.set_echo(&format!("{} is undefined (use 1, 2 or 3; C-g cancels)", key.label())),
         };
+        if let Some(ed) = self.resolve.as_mut() {
+            ed.chooser = false;
+        }
+        self.resolve_select_page(page);
+    }
+
+    /// Bring PAGE to the front (the C-x o chooser, Vim's C-w h/l/j).
+    fn resolve_select_page(&mut self, page: ResolvePage) {
         let Some(ed) = self.resolve.as_mut() else { return };
-        ed.chooser = false;
         let first = ed.page.is_none();
         ed.page = Some(page);
+        ed.vim_insert = false;
         let msg = match page {
             ResolvePage::C => {
                 ed.mark = None;
                 ed.c_open();
-                "Page C: edit the merge result (C-y yanks copied lines, C-c C-c saves, C-x o 1/2 back)".to_string()
+                if ed.vim {
+                    if let Some(m) = ed.c.as_mut() {
+                        vim::normal_clamp(m);
+                    }
+                    "Page C (Normal): i/a/o insert, Esc normal, dd/yy/p, u undo, :w saves, C-w h/l back".to_string()
+                } else {
+                    "Page C: edit the merge result (C-y yanks copied lines, C-c C-c saves, C-x o 1/2 back)".to_string()
+                }
             }
             _ => {
                 if first {
                     ed.pcur = Self::resolve_conflict_row(ed, ed.cursor);
                 }
-                format!(
-                    "Page {}: C-n/C-p move, M-m mark, M-w copy, C-x o 3 edit C",
-                    page.name()
-                )
+                if ed.vim {
+                    format!("Page {}: j/k move, V mark, y yank, C-w j edit C", page.name())
+                } else {
+                    format!("Page {}: C-n/C-p move, M-m mark, M-w copy, C-x o 3 edit C", page.name())
+                }
             }
         };
         self.set_echo(&msg);
+    }
+
+    /// ? (C-h on page C): the keys of the view, the Vim ones first when on.
+    fn resolve_show_help(&mut self) {
+        let vim = self.resolve.as_ref().is_some_and(|e| e.vim);
+        let text = if vim { format!("{}\n\n{HELP}", vim::VIM_HELP) } else { HELP.to_string() };
+        self.view_text = Some(("Resolve conflicts".into(), text));
+        self.view_scroll = 0;
     }
 
     /// Before a decision rebuilds C: hand edits are only dropped after a
@@ -746,8 +799,7 @@ impl App {
         }
         ed.modified |= ed.c_edited();
         if help {
-            self.view_text = Some(("Resolve conflicts".into(), HELP.into()));
-            self.view_scroll = 0;
+            self.resolve_show_help();
         }
         if let Some(msg) = msg {
             self.set_echo(&msg);
@@ -1221,9 +1273,23 @@ impl App {
 
     /// The mode line's position: POS, with the selected page in front.
     fn resolve_position(ed: &ResolveEdit, pos: String) -> String {
-        match ed.page {
+        let pos = match ed.page {
             Some(p) => format!("{} {pos}", p.name()),
             None => pos,
+        };
+        if !ed.vim {
+            return pos;
         }
+        // Vim's showmode / showcmd
+        let tag = if ed.page == Some(ResolvePage::C) && ed.vim_insert {
+            "-- INSERT --".to_string()
+        } else if ed.mark.is_some() {
+            "-- VISUAL LINE --".to_string()
+        } else if ed.vim_count > 0 || !ed.vim_pending.is_empty() {
+            format!("{}{}", if ed.vim_count > 0 { ed.vim_count.to_string() } else { String::new() }, ed.vim_pending)
+        } else {
+            "VIM".to_string()
+        };
+        format!("{tag} {pos}")
     }
 }

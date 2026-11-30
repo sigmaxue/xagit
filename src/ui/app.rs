@@ -1277,7 +1277,8 @@ impl App {
     }
 
     fn handle_key(&mut self, key: Key) -> Result<()> {
-        if self.universal_argument(&key) {
+        // the resolve view's Vim keys own C-u (half page up) and counts
+        if !(self.resolve_vim_active() && !self.reading_arg) && self.universal_argument(&key) {
             return Ok(());
         }
         // the refreshes the command asks for are done once, after it
@@ -1786,6 +1787,14 @@ pub fn main_run(path: Option<&str>) -> Result<()> {
     app.jobs.depth += 1;
     if let Some(f) = super::options::default_options_file() {
         app.load_options(&f);
+    }
+    // XAGIT_VIM_KEYS (set by the Vim/Neovim plugin) turns on the Vim keys
+    // of the conflict resolution view; "0" / "nil" / "" leave the option
+    if let Some(v) = std::env::var_os("XAGIT_VIM_KEYS") {
+        let v = v.to_string_lossy();
+        if !matches!(v.trim(), "" | "0" | "nil" | "false" | "no") {
+            app.options.resolve_vim_keys = true;
+        }
     }
     if let Some(f) = super::transient::default_values_file() {
         app.load_values(f);

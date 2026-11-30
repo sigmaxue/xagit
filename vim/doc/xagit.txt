@@ -138,8 +138,18 @@ All options are set before the plugin loads (in vimrc):
                 \ ? getcwd() : fnamemodify(FugitiveWorkTree(), ':p')}
 <
 
+    *g:xagit_vim_keys*     number, default 1
+        1 starts xagit with XAGIT_VIM_KEYS=1: the conflict resolution view
+        (e on an unmerged file) uses Vim keys -- ]c/[c next/previous
+        conflict, j/k, C-d/C-u, gg/G, C-w h/l/j for page A/B/C, a modal
+        merge result (i/a/o, Esc, dd/yy/p, u), :w saves, :q! cancels.
+        In Vim 'termwinkey' of the xagit popup becomes CTRL-_ so CTRL-W
+        reaches xagit.  0 keeps the Ediff/Emacs keys.  C-c v inside the
+        view switches between the two.
+
 Environment variables understood by xagit itself (set them in the shell
 before starting Vim, or via |term_start()|):
+    XAGIT_VIM_KEYS=1        Vim keys in the conflict resolution view
     XAGIT_COLOR=truecolor|256|16|never
     XAGIT_THEME=dark|light
     XAGIT_ASCII=1

@@ -103,6 +103,13 @@ impl Message {
         self.last_edit = Some(kind);
     }
 
+    /// Remember the current state as one undo step before an edit made
+    /// directly on `lines` (the Vim commands of the resolve view's page C).
+    pub fn checkpoint(&mut self) {
+        self.save(EditKind::Other);
+        self.last_edit = None;
+    }
+
     /// C-/ (C-_): restore the state before the last edit, including point.
     /// Returns false when there is nothing left to undo.
     pub fn undo(&mut self) -> bool {

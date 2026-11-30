@@ -41,9 +41,22 @@ if !exists('g:xagit_dir')
   let g:xagit_dir = ''
 endif
 
+" Vim keys in xagit's conflict resolution view (]c/[c, j/k, C-d/C-u,
+" C-w h/l/j, a modal merge-result page, :w / :q!).  1 (default) starts
+" xagit with XAGIT_VIM_KEYS=1; 0 keeps the Ediff/Emacs keys.  Inside the
+" view C-c v switches between the two at any time.
+if !exists('g:xagit_vim_keys')
+  let g:xagit_vim_keys = 1
+endif
+
 " ---------------------------------------------------------------------------
 " Helpers (shared)
 " ---------------------------------------------------------------------------
+
+" The environment of the xagit job.
+function! s:Env() abort
+  return g:xagit_vim_keys ? {'XAGIT_VIM_KEYS': '1'} : {}
+endfunction
 
 function! s:FindCmd() abort
   if !empty(g:xagit_cmd)
@@ -121,6 +134,7 @@ function! s:OpenVim(l, dir, g) abort
         \ 'term_kill': 'kill',
         \ 'term_cols': a:g.w,
         \ 'term_rows': a:g.h,
+        \ 'env': s:Env(),
         \ })
 
   let s:popup_id = popup_create(l:buf, {
@@ -138,6 +152,11 @@ function! s:OpenVim(l, dir, g) abort
         \ 'zindex': 50,
         \ 'callback': {_, __ -> s:PopupClosed()},
         \ })
+  " CTRL-W is Vim's 'termwinkey' in a terminal: hand it to xagit so its
+  " C-w h/l/j page keys work (CTRL-_ then becomes the terminal window key).
+  if g:xagit_vim_keys
+    call setwinvar(s:popup_id, '&termwinkey', '<C-_>')
+  endif
 endfunction
 
 " ---------------------------------------------------------------------------
@@ -185,6 +204,7 @@ function! s:OpenNvim(l, dir, g) abort
   " Make the float a terminal running xagit. on_exit closes the window.
   call termopen([a:l, a:dir], {
         \ 'on_exit': {_, __, ___ -> s:CloseNvim()},
+        \ 'env': s:Env(),
         \ })
   startinsert
 endfunction
