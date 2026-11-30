@@ -571,6 +571,23 @@ impl App {
             if ed.c.is_some() {
                 ed.c_top = ed.c_scroll(h);
             }
+            let view = ed.file.view();
+            let last = view.len() as isize - 1;
+            let mut p = ed.pcur as isize;
+            while Self::resolve_pinned_row(&view, p) && p < last {
+                p += 1;
+            }
+            while Self::resolve_pinned_row(&view, p) && p > 0 {
+                p -= 1;
+            }
+            ed.pcur = p.max(0) as usize;
+            if let Some(m) = ed.mark {
+                let mut q = m as isize;
+                while Self::resolve_pinned_row(&view, q) && q < last {
+                    q += 1;
+                }
+                ed.mark = Some(q.max(0) as usize);
+            }
         }
         r
     }
@@ -758,12 +775,14 @@ impl App {
         let total = view.len();
         let last = (total as isize - 1).max(0);
         let mut p = (ed.pcur as isize + d).clamp(0, last);
-        // the column-title rows are pinned on top, not in the content: the
-        // line cursor steps over them (back the other way at an edge)
-        let title = |p: isize| matches!(view.get(p as usize), Some(crate::ui::resolve::ViewLine::Columns));
-        if title(p) {
-            let step = if d >= 0 { 1 } else { -1 };
+        // the conflict headers and column titles are pinned on top, not
+        // in the content: the line cursor steps over them (back the other
+        // way at an edge of the file)
+        let step = if d >= 0 { 1 } else { -1 };
+        let mut guard = 0;
+        while Self::resolve_pinned_row(&view, p) && guard < 4 {
             p = if (0..=last).contains(&(p + step)) { p + step } else { p - step };
+            guard += 1;
         }
         ed.pcur = p.clamp(0, last) as usize;
         if ed.pcur < ed.top {
@@ -771,6 +790,13 @@ impl App {
         } else if ed.pcur >= ed.top + h {
             ed.top = ed.pcur + 1 - h;
         }
+    }
+
+    /// Whether display row P is drawn in the pinned rows instead of the
+    /// content (a conflict header or the column titles).
+    fn resolve_pinned_row(view: &[crate::ui::resolve::ViewLine], p: isize) -> bool {
+        use crate::ui::resolve::ViewLine;
+        p >= 0 && matches!(view.get(p as usize), Some(ViewLine::Header(_) | ViewLine::Columns))
     }
 
     /// M-w on page A / B: copy the marked lines (else the line at the
@@ -858,8 +884,8 @@ impl App {
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         let body = (h as usize).saturating_sub(3).max(1);
         let top_h = Self::resolve_split(body).0;
-        // one row is the pinned A/B titles
-        top_h.saturating_sub(1).max(1) as isize
+        // two rows are pinned: the conflict header and the A/B titles
+        top_h.saturating_sub(2).max(1) as isize
     }
 
     /// Free vertical scroll by DELTA display rows (down when DOWN).
@@ -1243,8 +1269,33 @@ impl App {
         // per-conflict title rows are not drawn in the content, so they
         // never show up a second time while the page scrolls
         let view = ed.file.view();
-        let pin = top_h > 1;
+        // two pinned rows: "Conflict N [choice]" of the current conflict
+        // and the column titles (one when the window is tiny)
+        let pinned = if top_h > 3 { 2 } else if top_h > 1 { 1 } else { 0 };
+        let pin = pinned > 0;
         let mut visible: Vec<Row> = Vec::new();
+        if pinned == 2 && !ed.file.regions.is_empty() {
+            let i = ed.cursor.min(ed.file.regions.len() - 1);
+            let head_base = t.style(Face::CursorLine);
+            let on = |f: Face| {
+                let s = t.style(f).over(head_base);
+                Style { bg: head_base.bg.or(s.bg), ..s }
+            };
+            let mut head = Row::new(head_base);
+            head.push(format!("{} ", t.glyphs.cursor), on(Face::Gutter));
+            head.push(format!("Conflict {}/{} ", i + 1, ed.file.regions.len()), on(Face::Label));
+            let r = &ed.file.regions[i];
+            let resolved = r.unresolved_units() == 0;
+            let label = if ed.refine {
+                let n = r.line_count();
+                let done = if r.refined() { n - r.undecided_lines() } else { 0 };
+                format!("[line {}/{} · {}/{} decided]", ed.row + 1, n, done, n)
+            } else {
+                format!("[{}]", Self::choice_text(ed, r.choice))
+            };
+            head.push(label, on(if resolved { Face::Keyword } else { Face::Dim }));
+            visible.push(head);
+        }
         if pin {
             let star = |p: ResolvePage| if focus == Some(p) { "*" } else { "" };
             let heading = t.style(Face::SectionHeading);
@@ -1258,9 +1309,13 @@ impl App {
             rows.into_iter()
                 .enumerate()
                 .skip(top)
-                .filter(|(i, _)| !pin || !matches!(view.get(*i), Some(ViewLine::Columns)))
+                .filter(|(i, _)| match view.get(*i) {
+                    Some(ViewLine::Columns) => !pin,
+                    Some(ViewLine::Header(_)) => pinned < 2,
+                    _ => true,
+                })
                 .map(|(_, r)| r)
-                .take(top_h - usize::from(pin)),
+                .take(top_h.saturating_sub(visible.len())),
         );
         if c_h > 0 {
             while visible.len() < top_h {

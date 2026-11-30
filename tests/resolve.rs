@@ -678,22 +678,23 @@ fn page_a_and_b_copy_their_own_lines() {
     let mut app = App::new(g);
     open(&mut app);
     // rebase: A (left) = topic, B (right) = master. Rows: 0 top, 1 header,
-    // 2 titles, 3 the pair, 4 blank, 5 mid, 6 bottom.  The titles are
-    // pinned on top, so the line cursor steps over row 2.
+    // 2 titles, 3 the pair, 4 blank, 5 mid, 6 bottom.  The header and the
+    // titles are pinned on top, so the line cursor starts on the pair and
+    // steps over rows 1 and 2.
     press(&mut app, &["C-x", "o", "1"]);
-    assert_eq!(app.resolve_page_cursor(), Some(1));
-    press(&mut app, &["C-n", "M-w"]);
+    assert_eq!(app.resolve_page_cursor(), Some(3));
+    press(&mut app, &["M-w"]);
     assert_eq!(app.resolve_page_cursor(), Some(3));
     assert_eq!(app.resolve_kill().as_deref(), Some("TOPIC line\n"));
     // page B at the same row copies the other side
     press(&mut app, &["C-x", "o", "2", "w"]);
     assert_eq!(app.resolve_kill().as_deref(), Some("MASTER line\n"));
     // a marked region copies the text rows of the page (header and titles have none)
-    press(&mut app, &["C-x", "o", "1", "C-p", "C-p", "C-p", "M-m", "C-n", "C-n", "C-n", "M-w"]);
+    press(&mut app, &["C-x", "o", "1", "C-p", "M-m", "C-n", "C-n", "M-w"]);
     assert_eq!(app.resolve_page_cursor(), Some(4));
     assert_eq!(app.resolve_kill().as_deref(), Some("top\nTOPIC line\n"));
-    // the cursor on a conflict header has nothing to copy
-    press(&mut app, &["C-p", "C-p", "M-w"]);
+    // the cursor on the blank separator has nothing to copy
+    press(&mut app, &["M-w"]);
     assert!(app.message().starts_with("Nothing to copy"), "{}", app.message());
     // the files and the decisions are untouched
     assert_eq!(app.resolve_choices().unwrap(), [Choice::Undecided]);
@@ -705,7 +706,7 @@ fn m_m_sets_the_mark_and_the_old_keys_do_not() {
     let mut app = App::new(g);
     open(&mut app);
     press(&mut app, &["C-x", "o", "1"]);
-    assert_eq!(app.resolve_page_cursor(), Some(1));
+    assert_eq!(app.resolve_page_cursor(), Some(3));
     assert_eq!(app.resolve_mark(), None);
     // neither C-SPC nor C-m / RET set a mark in this view
     for key in ["C-SPC", "C-m", "RET"] {
@@ -715,7 +716,7 @@ fn m_m_sets_the_mark_and_the_old_keys_do_not() {
     }
     // M-m (Alt-m) sets the mark at the line cursor
     press(&mut app, &["M-m"]);
-    assert_eq!(app.resolve_mark(), Some(1), "{}", app.message());
+    assert_eq!(app.resolve_mark(), Some(3), "{}", app.message());
     assert!(app.message().contains("Mark set"), "{}", app.message());
     // C-g clears it
     press(&mut app, &["C-g"]);
@@ -731,7 +732,7 @@ fn page_c_edits_and_takes_the_copied_lines() {
     let (_td, g) = conflict_repo();
     let mut app = App::new(g.clone());
     open(&mut app);
-    press(&mut app, &["C-x", "o", "1", "C-n", "M-w", "C-x", "o", "3"]);
+    press(&mut app, &["C-x", "o", "1", "M-w", "C-x", "o", "3"]);
     assert_eq!(app.resolve_page(), Some("C"));
     // C starts as the merge result (markers of the undecided conflict),
     // the point on the first line of the current conflict
@@ -919,15 +920,17 @@ fn the_a_b_titles_stay_on_top_while_scrolling() {
     for _ in 0..10 {
         press(&mut app, &["down"]);
     }
-    let first = app.resolve_view(30, 100).into_iter().next().unwrap().0;
-    assert!(first.contains("A: ") && first.contains("B: "), "{first:?}");
+    // row 0: the current conflict, row 1: the column titles
+    let view: Vec<String> = app.resolve_view(30, 100).into_iter().map(|(t, _)| t).collect();
+    assert!(view[0].contains("Conflict 1/1 [undecided]"), "{view:?}");
+    assert!(view[1].contains("A: ") && view[1].contains("B: "), "{view:?}");
     // also on page A with the line cursor moving up past the conflict
     press(&mut app, &["C-x", "o", "1"]);
     for _ in 0..30 {
         press(&mut app, &["C-p"]);
     }
-    let first = app.resolve_view(30, 100).into_iter().next().unwrap().0;
-    assert!(first.contains("A*: ") && first.contains("B: "), "{first:?}");
+    let view: Vec<String> = app.resolve_view(30, 100).into_iter().map(|(t, _)| t).collect();
+    assert!(view[0].contains("Conflict 1/1") && view[1].contains("A*: ") && view[1].contains("B: "), "{view:?}");
     // moving up and down across the conflict the titles are only ever on
     // the first row, never a second time inside the content
     for k in ["C-n", "C-p"] {
@@ -935,7 +938,9 @@ fn the_a_b_titles_stay_on_top_while_scrolling() {
             press(&mut app, &[k]);
             let view: Vec<String> = app.resolve_view(30, 100).into_iter().map(|(t, _)| t).collect();
             let titles: Vec<usize> = view.iter().enumerate().filter(|(_, l)| l.contains("A*: ")).map(|(i, _)| i).collect();
-            assert_eq!(titles, [0], "{k}: {view:?}");
+            assert_eq!(titles, [1], "{k}: {view:?}");
+            let heads: Vec<usize> = view.iter().enumerate().filter(|(_, l)| l.contains("Conflict 1")).map(|(i, _)| i).collect();
+            assert_eq!(heads, [0], "{k}: {view:?}");
         }
     }
 }

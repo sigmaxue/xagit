@@ -110,14 +110,13 @@ fn j_k_scroll_and_c_d_c_u_half_page_without_universal_argument() {
 fn c_w_pages_visual_yank_and_modal_page_c() {
     let (_td, g) = two_conflict_repo();
     let mut app = vim_app(&g);
-    // C-w h: page A; its line cursor starts at the current conflict header
+    // C-w h: page A; the conflict header and the column titles are pinned
+    // on top, so the line cursor starts on the first line of the conflict
     press(&mut app, &["C-w", "h"]);
     assert_eq!(app.resolve_page(), Some("A"));
     let start = app.resolve_page_cursor().unwrap();
-    // j moves the line cursor onto the first content row; V/y yanks lines
-    // the column-title row is pinned on top: j steps over it
-    press(&mut app, &["j", "y"]);
-    assert_eq!(app.resolve_page_cursor(), Some(start + 2));
+    press(&mut app, &["y"]);
+    assert_eq!(app.resolve_page_cursor(), Some(start));
     assert_eq!(app.resolve_kill().as_deref(), Some("TOPIC-1\n"), "{}", app.message());
     press(&mut app, &["C-w", "l", "y"]);
     assert_eq!(app.resolve_page(), Some("B"));
