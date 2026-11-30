@@ -855,3 +855,79 @@ fn the_resolve_view_shows_only_the_three_pages() {
     assert!(view.iter().any(|l| l.contains('│')), "{view:?}");
     assert!(view.iter().any(|l| l.contains("C: merge result")), "{view:?}");
 }
+
+/// A long file with a conflict in the middle (line 40 of 80).
+fn long_conflict_repo() -> (TempDir, Git) {
+    let (td, g) = scratch_repo();
+    git(&g, &["config", "user.name", "t"]);
+    git(&g, &["config", "user.email", "t@t"]);
+    git(&g, &["config", "merge.conflictStyle", "merge"]);
+    let body = |mid: &str| (1..=80).map(|i| if i == 40 { mid.to_string() } else { format!("line {i}") }).collect::<Vec<_>>().join("\n") + "\n";
+    write(&g, "f.txt", &body("base"));
+    git(&g, &["add", "."]);
+    git(&g, &["commit", "-q", "-m", "base"]);
+    git(&g, &["checkout", "-q", "-b", "topic"]);
+    write(&g, "f.txt", &body("TOPIC"));
+    git(&g, &["commit", "-q", "-am", "topic"]);
+    git(&g, &["checkout", "-q", "master"]);
+    write(&g, "f.txt", &body("MASTER"));
+    git(&g, &["commit", "-q", "-am", "master"]);
+    git(&g, &["checkout", "-q", "topic"]);
+    let _ = g.git_string(&["rebase", "master"]);
+    (td, g)
+}
+
+/// The rows of the C window (after its "C…: merge result" title).
+fn c_window(app: &App) -> Vec<String> {
+    let view: Vec<String> = app.resolve_view(30, 100).into_iter().map(|(t, _)| t).collect();
+    let at = view.iter().position(|l| l.contains("merge result")).expect("C title");
+    view[at + 1..].to_vec()
+}
+
+#[test]
+fn page_c_keeps_the_point_away_from_the_last_row() {
+    let (_td, g) = long_conflict_repo();
+    let mut app = App::new(g);
+    open(&mut app);
+    press(&mut app, &["C-x", "o", "3"]);
+    let rows = c_window(&app);
+    let point = rows.iter().position(|l| l.contains("<<<<<<<")).expect("point row");
+    assert!(point > 0 && point + 1 < rows.len(), "point at {point} of {}: {rows:?}", rows.len());
+    // moving down keeps a margin below the point instead of pinning it
+    // to the last row
+    for _ in 0..20 {
+        press(&mut app, &["C-n"]);
+    }
+    let rows = c_window(&app);
+    let (row, _) = app.resolve_c_point().unwrap();
+    let text = app.resolve_c_text().unwrap();
+    let line = text.lines().nth(row).unwrap().to_string();
+    let at = rows.iter().position(|l| l.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '<').starts_with(&line)).expect("point visible");
+    assert!(at + 2 < rows.len(), "point on row {at} of {}", rows.len());
+    // and moving back up does not jump the window
+    press(&mut app, &["C-p"]);
+    let rows2 = c_window(&app);
+    assert_eq!(rows[0], rows2[0], "the window scrolled on a small move");
+}
+
+#[test]
+fn the_a_b_titles_stay_on_top_while_scrolling() {
+    let (_td, g) = long_conflict_repo();
+    let mut app = App::new(g);
+    open(&mut app);
+    for _ in 0..10 {
+        press(&mut app, &["down"]);
+    }
+    let first = app.resolve_view(30, 100).into_iter().next().unwrap().0;
+    assert!(first.contains("A: ") && first.contains("B: "), "{first:?}");
+    // also on page A with the line cursor moving up past the conflict
+    press(&mut app, &["C-x", "o", "1"]);
+    for _ in 0..30 {
+        press(&mut app, &["C-p"]);
+    }
+    let first = app.resolve_view(30, 100).into_iter().next().unwrap().0;
+    assert!(first.contains("A*: ") && first.contains("B: "), "{first:?}");
+    // the titles are not shown twice when the page starts at them
+    let view: Vec<String> = app.resolve_view(30, 100).into_iter().map(|(t, _)| t).collect();
+    assert!(view.iter().filter(|l| l.contains("A*: ")).count() <= 2, "{view:?}");
+}

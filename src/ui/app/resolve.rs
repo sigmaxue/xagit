@@ -77,6 +77,9 @@ pub struct ResolveEdit {
     pub c_base: Vec<String>,
     /// the lines copied with M-w, yanked into C with C-y
     pub kill: String,
+    /// the first line of C shown in the C window (usize::MAX: not placed
+    /// yet, the point is put a third of the way down on the next draw)
+    pub c_top: usize,
     /// Vim keys (xagit-resolve-vim-keys / XAGIT_VIM_KEYS, C-c v toggles)
     pub vim: bool,
     /// Vim: page C is in Insert mode (else Normal)
@@ -118,6 +121,26 @@ impl ResolveEdit {
         self.c_base = lines.clone();
         m.lines = lines;
         self.c = Some(m);
+        self.c_top = usize::MAX;
+    }
+
+    /// The first line of C shown in a window of H rows: the remembered one,
+    /// moved only as far as needed to keep the point SCROLLOFF lines away
+    /// from the edges (like Vim's 'scrolloff'), so the point no longer sits
+    /// on the last row.
+    pub fn c_scroll(&self, h: usize) -> usize {
+        let Some(m) = self.c.as_ref() else { return 0 };
+        let h = h.max(1);
+        let so = 2.min(h.saturating_sub(1) / 2);
+        let len = m.lines.len();
+        let mut top = if self.c_top == usize::MAX { m.row.saturating_sub(h / 3) } else { self.c_top };
+        if m.row < top + so {
+            top = m.row.saturating_sub(so);
+        }
+        if m.row + so >= top + h {
+            top = m.row + so + 1 - h;
+        }
+        top.min(len.saturating_sub(h.saturating_sub(so).max(1)))
     }
 
     /// The bytes C-c C-c writes: the hand-edited C, else the decisions.
@@ -247,6 +270,7 @@ impl App {
             c: None,
             c_base: Vec::new(),
             kill: String::new(),
+            c_top: usize::MAX,
             vim: self.options.resolve_vim_keys,
             vim_insert: false,
             vim_pending: String::new(),
@@ -538,8 +562,20 @@ impl App {
         Ok(())
     }
 
-    /// A key in the resolution view. True if handled.
+    /// A key in the resolution view. True if handled.  Afterwards the C
+    /// window keeps following the point with a margin.
     pub(super) fn resolve_key(&mut self, key: &Key) -> Result<bool> {
+        let r = self.resolve_key_1(key);
+        let h = self.resolve_c_height().max(1) as usize;
+        if let Some(ed) = self.resolve.as_mut() {
+            if ed.c.is_some() {
+                ed.c_top = ed.c_scroll(h);
+            }
+        }
+        r
+    }
+
+    fn resolve_key_1(&mut self, key: &Key) -> Result<bool> {
         if self.mode != BufferMode::Resolve || self.view_text.is_some() || self.resolve.is_none() {
             return Ok(false);
         }
@@ -812,7 +848,8 @@ impl App {
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         let body = (h as usize).saturating_sub(3).max(1);
         let top_h = Self::resolve_split(body).0;
-        top_h.max(1) as isize
+        // one row is the pinned A/B titles
+        top_h.saturating_sub(1).max(1) as isize
     }
 
     /// Free vertical scroll by DELTA display rows (down when DOWN).
@@ -1192,7 +1229,21 @@ impl App {
         let (top_h, c_h) = Self::resolve_split(body);
         let total = rows.len();
         let top = ed.top.min(total.saturating_sub(1));
-        let mut visible: Vec<Row> = rows.into_iter().skip(top).take(top_h).collect();
+        // the "A: … │ B: …" titles stay pinned on the first row while the
+        // page scrolls (unless that row already is a column-title row)
+        let view = ed.file.view();
+        let pin = top_h > 1 && !matches!(view.get(top), Some(ViewLine::Columns));
+        let mut visible: Vec<Row> = Vec::new();
+        if pin {
+            let star = |p: ResolvePage| if focus == Some(p) { "*" } else { "" };
+            let heading = t.style(Face::SectionHeading);
+            let mut titles = Row::new(heading);
+            titles.push(format!("  {}", fit(&format!("A{}: {}", star(ResolvePage::A), ed.a_name))), heading);
+            titles.push(" │ ", t.style(Face::Gutter));
+            titles.push(fit(&format!("B{}: {}", star(ResolvePage::B), ed.b_name)), heading);
+            visible.push(titles);
+        }
+        visible.extend(rows.into_iter().skip(top).take(top_h - usize::from(pin)));
         if c_h > 0 {
             while visible.len() < top_h {
                 visible.push(Row::text(String::new(), Style::default()));
@@ -1212,7 +1263,7 @@ impl App {
             visible.push(title);
             // page C (or hand edits) show the editable buffer with its point
             if let Some(m) = ed.c.as_ref().filter(|_| on_c || ed.c_edited()) {
-                let scroll = if m.row >= c_h { m.row + 1 - c_h } else { 0 };
+                let scroll = ed.c_scroll(c_h);
                 let room = w.saturating_sub(3);
                 for i in scroll..m.lines.len().min(scroll + c_h) {
                     let line = &m.lines[i];
