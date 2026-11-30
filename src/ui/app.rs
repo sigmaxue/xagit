@@ -479,6 +479,9 @@ pub enum Binding {
     /// next-line / previous-line (C-n, C-p, arrows)
     Down,
     Up,
+    /// M-< / M->: beginning-of-buffer / end-of-buffer (the global map)
+    BeginningOfBuffer,
+    EndOfBuffer,
     /// magit-section-forward / magit-section-backward (n, p)
     SectionForward,
     SectionBackward,
@@ -516,6 +519,8 @@ impl Binding {
             self,
             Binding::Down
                 | Binding::Up
+                | Binding::BeginningOfBuffer
+                | Binding::EndOfBuffer
                 | Binding::SetMark
                 | Binding::KeyboardQuit
                 | Binding::IsearchForward
@@ -601,6 +606,8 @@ pub fn binding_command(b: &Binding) -> String {
         Binding::Refresh => "magit-refresh",
         Binding::Down => "next-line",
         Binding::Up => "previous-line",
+        Binding::BeginningOfBuffer => "beginning-of-buffer",
+        Binding::EndOfBuffer => "end-of-buffer",
         Binding::SectionForward => "magit-section-forward",
         Binding::SectionBackward => "magit-section-backward",
         Binding::SiblingForward => "magit-section-forward-sibling",
@@ -662,6 +669,8 @@ pub fn status_binding(key: &Key) -> Option<Binding> {
         "up" => Up,
         "M-n" => SiblingForward,
         "M-p" => SiblingBackward,
+        "M-<" => BeginningOfBuffer,
+        "M->" => EndOfBuffer,
         "M-x" => Command("execute-extended-command"),
         "j" => Command("jump"),
         "^" => Command("section-up"),
@@ -1297,6 +1306,8 @@ impl App {
     /// universal-argument (C-u), negative-argument (M--, C--, C-M--),
     /// digit-argument (M-0..M-9, C-0..C-9, C-M-0..C-M-9) and the digits,
     /// `-` and C-u of universal-argument-map. True if KEY was consumed.
+    /// In a terminal C-7 is the byte of C-_ / C-/ (undo); keys.rs
+    /// normalizes it, so it never arrives here as a digit argument.
     fn universal_argument(&mut self, key: &Key) -> bool {
         let arg = self.prefix_arg;
         let digit_arg = self.digit_argument_key(key);
@@ -1350,9 +1361,9 @@ impl App {
     }
 
     /// The digit of KEY if it is digit-argument: M-0..M-9 (but M-1..M-4
-    /// are magit-section-show-level-N-all in Magit buffers), C-0..C-9,
-    /// C-M-0..C-M-9, and the digits of universal-argument-map while the
-    /// argument is read.
+    /// are magit-section-show-level-N-all in Magit buffers), C-0..C-9
+    /// (except C-7, the terminal byte of C-_ / C-/), C-M-0..C-M-9, and
+    /// the digits of universal-argument-map while the argument is read.
     fn digit_argument_key(&self, key: &Key) -> Option<i64> {
         let digit = |s: &str| match s.as_bytes() {
             [d] if d.is_ascii_digit() => Some(i64::from(d - b'0')),
@@ -1396,8 +1407,44 @@ impl App {
         r
     }
 
+    /// M-< / M-> (beginning-of-buffer / end-of-buffer) in the buffer in
+    /// front.  A text view scrolls, the built-in editors move the point,
+    /// and a Magit buffer moves the section cursor.  These are global
+    /// bindings, so they are handled before each major mode's keymap.
+    fn goto_buffer_edge(&mut self, end: bool) {
+        let edge = |n: usize| if end { n.saturating_sub(1) } else { 0 };
+        // a text view covers whatever buffer is behind it
+        if self.view_text.is_some() {
+            self.view_scroll = edge(self.view_text_rows());
+            return;
+        }
+        match self.mode {
+            BufferMode::Commit => self.commit_msg_goto_edge(end),
+            BufferMode::TextEdit => self.text_edit_goto_edge(end),
+            BufferMode::RebaseTodo => self.rebase_todo_goto_edge(end),
+            BufferMode::Resolve => self.resolve_goto_edge(end),
+            _ => self.cursor = edge(self.lines.len()),
+        }
+    }
+
+    /// Display rows of the text view after wrapping at the terminal width.
+    fn view_text_rows(&self) -> usize {
+        let (w, _) = crossterm::terminal::size().unwrap_or((80, 24));
+        self.view_text
+            .as_ref()
+            .map(|(_, text)| text.lines().map(|l| crate::ui::paint::wrap(l, w as usize).len()).sum())
+            .unwrap_or(0)
+    }
+
     /// A key outside transients.
     fn dispatch_buffer_key(&mut self, key: Key) -> Result<()> {
+        // M-< / M-> are in the global map: they work in every major mode,
+        // including the built-in editors whose keymaps would otherwise
+        // report them as undefined.
+        if !key.ctrl && matches!(key.code.as_str(), "M-<" | "M->") && !self.cc_prefix && !self.cx_prefix {
+            self.goto_buffer_edge(key.code == "M->");
+            return Ok(());
+        }
         // the built-in text buffer (notes / descriptions / cover letters)
         if self.text_edit_key(&key)? {
             return Ok(());
@@ -1555,6 +1602,8 @@ impl App {
             }
             Binding::Down => self.forward_line(1),
             Binding::Up => self.forward_line(-1),
+            Binding::BeginningOfBuffer => self.goto_buffer_edge(false),
+            Binding::EndOfBuffer => self.goto_buffer_edge(true),
             Binding::SectionForward => self.section_forward(),
             Binding::SectionBackward => self.section_backward(),
             Binding::SiblingForward => self.sibling_forward(),

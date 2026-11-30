@@ -8,8 +8,12 @@
 //! page, C-c C-c writes the file back and stages it, C-c C-k cancels
 //! without touching the file.
 //!
-//! C-x C-o 1/2/3 select a page — A, B or C (the merge result).  A and B get
-//! a line cursor to copy lines from (C-SPC mark, M-w copy); C becomes an
+//! C-x o opens a page chooser: the three-pane frame stays (the A/B columns
+//! and the C window, with their titles), but each pane shows only its number
+//! (1, 2, 3) instead of file content.  Pressing one of them selects page A,
+//! B or C (the merge result) and brings the file contents back with that
+//! page in focus; C-g cancels.  A and B get
+//! a line cursor to copy lines from (M-m mark, M-w copy); C becomes an
 //! editable text buffer (typing, C-y yanks the copied lines) whose text is
 //! what C-c C-c writes.
 
@@ -17,8 +21,8 @@ use super::*;
 use crate::ui::commit_msg::Message;
 use crate::ui::resolve::{Choice, ResolveFile};
 
-/// The page selected with C-x C-o N: A and B are the two versions, C the
-/// merge result.
+/// The page selected from the C-x o chooser: A and B are the two versions,
+/// C the merge result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolvePage {
     A,
@@ -56,13 +60,14 @@ pub struct ResolveEdit {
     /// (lower, the side being merged / picked / rebased)
     pub a_name: String,
     pub b_name: String,
-    /// the page selected with C-x C-o N (None: the plain overview)
+    /// the page selected from the C-x o chooser (None: the plain overview)
     pub page: Option<ResolvePage>,
-    /// C-x C-o was typed: the next key is the page number
-    pub cxco: bool,
+    /// C-x o is in front: the three panes keep their frame but show only
+    /// 1 / 2 / 3 until a page is selected or the chooser is cancelled
+    pub chooser: bool,
     /// the display row of the line cursor on page A / B
     pub pcur: usize,
-    /// the display row where C-SPC set the mark on page A / B
+    /// the display row where M-m set the mark on page A / B
     pub mark: Option<usize>,
     /// the editable merge result (C), made when C is first selected
     pub c: Option<Message>,
@@ -150,11 +155,18 @@ current difference is highlighted, undecided ones still show their markers.
 
 SPC/DEL  page down / up (also C-v / M-v, PgDn / PgUp)
 up/down  scroll one line
+M-</M->  first / last line of the page
 
-Pages (C-x C-o N): C-x C-o 1 selects page A, C-x C-o 2 page B, C-x C-o 3 page C.
+Pages (C-x o): C-x o keeps the three-pane frame (the A/B columns with
+their titles and the C window) but each pane shows only its number:
+1, 2, 3.  Press 1 for page A, 2 for page B, 3 for page C: the file
+contents come back with that page in focus.  C-g (or q) leaves the
+chooser without changing the page.  C-x 0 and C-x C-o do not select
+pages.
 On page A / B a line cursor appears: C-n/C-p (up/down, PgDn/PgUp) move it,
-C-SPC sets the mark, M-w (or w) copies the marked lines (else the line at
-the cursor) of that page; n/p, a/b/+/r keep working.  Page C is the merge
+M-m (Alt-m) sets the mark, C-g clears it, M-w (or w) copies the marked
+lines (else the line at the cursor) of that page; n/p, a/b/+/r keep
+working.  C-SPC and C-m do not set a mark here.  Page C is the merge
 result as an editable buffer, opened with the point on the current
 difference: type, RET, DEL, C-d, C-k, C-a/C-e/C-b/C-f, C-n/C-p, C-/ undo,
 C-y yanks the copied lines.  Whatever C holds is what C-c C-c saves (the
@@ -163,7 +175,7 @@ discard them.
 q        quit: \"Conflict resolution finished; save FILE?\" (yes saves and,
          when no conflict markers remain, stages the file)
 C-c C-c  save without asking; C-c C-k cancel without saving
-(on page C, q is typed too: leave with C-c C-c / C-c C-k, or C-x C-o 1/2)
+(on page C, q is typed too: leave with C-c C-c / C-c C-k, or C-x o 1/2)
 ?        show this help (C-h on page C, where ? is typed)
 
 Not supported in this single view: ## / #h / #f (skip regions),
@@ -219,7 +231,7 @@ impl App {
             a_name,
             b_name,
             page: None,
-            cxco: false,
+            chooser: false,
             pcur: 0,
             mark: None,
             c: None,
@@ -336,9 +348,14 @@ impl App {
             .collect()
     }
 
-    /// The page selected with C-x C-o N (tests).
+    /// The page selected from the C-x o chooser (tests).
     pub fn resolve_page(&self) -> Option<&'static str> {
         self.resolve.as_ref().and_then(|e| e.page).map(ResolvePage::name)
+    }
+
+    /// Whether the C-x o chooser is in front (tests).
+    pub fn resolve_chooser(&self) -> Option<bool> {
+        self.resolve.as_ref().map(|e| e.chooser)
     }
 
     /// The text of C, the editable merge result, once it was opened (tests).
@@ -354,6 +371,11 @@ impl App {
     /// The line cursor on page A / B (tests).
     pub fn resolve_page_cursor(&self) -> Option<usize> {
         self.resolve.as_ref().map(|e| e.pcur)
+    }
+
+    /// The row where M-m set the mark on page A / B (tests).
+    pub fn resolve_mark(&self) -> Option<usize> {
+        self.resolve.as_ref().and_then(|e| e.mark)
     }
 
     /// The text copied with M-w (tests).
@@ -496,16 +518,18 @@ impl App {
         if self.mode != BufferMode::Resolve || self.view_text.is_some() || self.resolve.is_none() {
             return Ok(false);
         }
-        // C-x C-o N: select page A, B or C
-        if std::mem::take(&mut self.resolve.as_mut().unwrap().cxco) {
-            self.resolve_select_page(key);
+        // C-x o: the chooser is in front until a number is selected or it
+        // is cancelled.  It takes precedence over every other key, also
+        // over the text keys of page C.
+        if self.resolve.as_ref().unwrap().chooser {
+            self.resolve_chooser_key(key);
             return Ok(true);
         }
         if self.cx_prefix {
-            if key.ctrl && key.code == "o" {
+            if !key.ctrl && key.code == "o" {
                 self.cx_prefix = false;
-                self.resolve.as_mut().unwrap().cxco = true;
-                self.set_echo("C-x C-o- (1: page A, 2: page B, 3: page C)");
+                self.resolve.as_mut().unwrap().chooser = true;
+                self.set_echo("Select a page: 1 A, 2 B, 3 C (C-g cancels)");
                 return Ok(true);
             }
             return Ok(false);
@@ -541,7 +565,9 @@ impl App {
             (true, "p") | (false, "up") if ab => self.resolve_page_move(-1),
             (false, "pgdn") | (true, "v") if ab => self.resolve_page_move(self.view_body_h()),
             (false, "pgup") | (false, "M-v") if ab => self.resolve_page_move(-self.view_body_h()),
-            (true, " ") if ab => {
+            // M-m (Alt-m) sets the mark on page A / B; C-SPC keeps its
+            // usual meaning in the Magit buffers, not in this view.
+            (false, "M-m") if ab => {
                 let ed = self.resolve.as_mut().unwrap();
                 ed.mark = Some(ed.pcur);
                 self.set_echo("Mark set");
@@ -581,30 +607,36 @@ impl App {
         Ok(true)
     }
 
-    /// The key after C-x C-o: 1 / 2 / 3 select page A / B / C.
-    fn resolve_select_page(&mut self, key: &Key) {
+    /// A key while the C-x o chooser is in front: 1 / 2 / 3 select page
+    /// A / B / C and bring the three-pane view back.  C-g / q cancel, any
+    /// other key leaves the chooser in front with a hint.
+    fn resolve_chooser_key(&mut self, key: &Key) {
         let page = match (key.ctrl, key.code.as_str()) {
             (false, "1") => ResolvePage::A,
             (false, "2") => ResolvePage::B,
             (false, "3") => ResolvePage::C,
-            (true, "g") => return self.set_echo("Quit"),
-            _ => return self.set_echo(&format!("C-x C-o {} is undefined (use 1, 2 or 3)", key.label())),
+            (true, "g") | (false, "q" | "esc") => {
+                self.resolve.as_mut().unwrap().chooser = false;
+                return self.set_echo("Quit");
+            }
+            _ => return self.set_echo(&format!("{} is undefined (use 1, 2 or 3; C-g cancels)", key.label())),
         };
         let Some(ed) = self.resolve.as_mut() else { return };
+        ed.chooser = false;
         let first = ed.page.is_none();
         ed.page = Some(page);
         let msg = match page {
             ResolvePage::C => {
                 ed.mark = None;
                 ed.c_open();
-                "Page C: edit the merge result (C-y yanks copied lines, C-c C-c saves, C-x C-o 1/2 back)".to_string()
+                "Page C: edit the merge result (C-y yanks copied lines, C-c C-c saves, C-x o 1/2 back)".to_string()
             }
             _ => {
                 if first {
                     ed.pcur = Self::resolve_conflict_row(ed, ed.cursor);
                 }
                 format!(
-                    "Page {}: C-n/C-p move, C-SPC mark, M-w copy, C-x C-o 3 edit C",
+                    "Page {}: C-n/C-p move, M-m mark, M-w copy, C-x o 3 edit C",
                     page.name()
                 )
             }
@@ -659,7 +691,7 @@ impl App {
             } else {
                 let n = lines.len();
                 ed.kill = format!("{}\n", lines.join("\n"));
-                format!("Copied {n} line(s) from page {} (C-x C-o 3, then C-y yanks into C)", page.name())
+                format!("Copied {n} line(s) from page {} (C-x o 3, then C-y yanks into C)", page.name())
             }
         };
         self.set_echo(&msg);
@@ -737,6 +769,22 @@ impl App {
         let total = Self::resolve_display_len(&ed.file) as isize;
         let d = if down { delta } else { -delta };
         ed.top = (ed.top as isize + d).clamp(0, (total - 1).max(0)) as usize;
+    }
+
+    /// M-< / M->: scroll the resolve page to its first / last display row.
+    /// The A/B line cursor follows; on page C the point of the editable
+    /// merge result moves to the first / last line as well.
+    pub(super) fn resolve_goto_edge(&mut self, end: bool) {
+        let Some(ed) = self.resolve.as_mut() else { return };
+        let last = Self::resolve_display_len(&ed.file).saturating_sub(1);
+        ed.top = if end { last } else { 0 };
+        ed.pcur = if end { last } else { 0 };
+        ed.mark = None;
+        if ed.page == Some(ResolvePage::C) {
+            if let Some(m) = ed.c.as_mut() {
+                m.goto_edge(end);
+            }
+        }
     }
 
     /// Total number of display rows of the whole view (including context).
@@ -937,6 +985,51 @@ impl App {
             row.push(fit(b), b_style);
             row
         };
+        // C-x o: the chooser KEEPS the three-pane frame — the A/B columns
+        // with their titles and separator, and the C window with its rule —
+        // but each pane shows only its number (1 / 2 / 3) instead of file
+        // content.  A digit or C-g brings the contents back.
+        if ed.chooser {
+            // On a short terminal the normal view drops the C window; the
+            // chooser still has to show all three numbers, so keep a small
+            // C window whenever there is room for its title and one row.
+            let (top_h, c_h) = match Self::resolve_split(body) {
+                (_, 0) if body >= 4 => (body - 3, 2),
+                split => split,
+            };
+            let focus = ed.page.filter(|p| *p != ResolvePage::C);
+            let star = |p: ResolvePage| if focus == Some(p) { "*" } else { "" };
+            let key = t.style(Face::PopupKey);
+            let heading = t.style(Face::SectionHeading);
+            let mut titles = Row::new(heading);
+            titles.push(format!("  {}", fit(&format!("A{}: {}", star(ResolvePage::A), ed.a_name))), heading);
+            titles.push(" │ ", t.style(Face::Gutter));
+            titles.push(fit(&format!("B{}: {}", star(ResolvePage::B), ed.b_name)), heading);
+            let mut chooser = vec![titles, columns(' ', "1", "2", key, key, " │ ".to_string(), Style::default())];
+            while chooser.len() < top_h {
+                chooser.push(Row::text(String::new(), Style::default()));
+            }
+            if c_h > 0 {
+                let on_c = ed.page == Some(ResolvePage::C);
+                let label = format!(
+                    "  C{}: merge result — {}{} ",
+                    if on_c { "*" } else { "" },
+                    ed.file.path,
+                    if ed.c_edited() { " [edited]" } else { "" }
+                );
+                let mut title = Row::new(t.style(Face::HunkHeading));
+                title.push(label.clone(), t.style(Face::HunkHeading));
+                let used = crate::ui::width::str_width(&label);
+                title.push(t.glyphs.rule.to_string().repeat(w.saturating_sub(used).max(1)), t.style(Face::Gutter));
+                chooser.push(title);
+                let mut c = Row::new(Style::default());
+                c.push("  ", t.style(Face::Gutter));
+                c.push("3", key);
+                chooser.push(c);
+            }
+            let n = ed.file.regions.len();
+            return (chooser, Self::resolve_position(ed, format!("{}/{}", (ed.cursor + 1).min(n), n)));
+        }
         let mut rows: Vec<Row> = Vec::new();
         let mut pair_row = 0usize;
         // page A / B: the line cursor (point row) and the marked region

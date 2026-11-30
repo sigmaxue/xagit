@@ -12,6 +12,7 @@ git-rebase-mode — edit the todo list, then C-c C-c to rebase
 C-c C-c  tell Git to make it happen
 C-c C-k  tell Git that you changed your mind, i.e., abort
 p / n    move point to previous / next line (also C-p / C-n, up / down)
+M-< M->  first / last line (also < / > / home / end)
 M-p M-n  move the commit at point up / down (also M-up / M-down)
 RET      show the commit at point
 c        pick      use commit
@@ -155,8 +156,10 @@ impl App {
             (false, "n" | "down") | (true, "n") => self.rebase_todo_forward(1),
             (false, "M-p" | "M-up") => self.rebase_todo_move(-1),
             (false, "M-n" | "M-down") => self.rebase_todo_move(1),
-            (false, "<" | "home") | (false, "M-<") => self.rebase_todo_goto(0),
-            (false, ">" | "end") | (false, "M->") => {
+            // M-< / M-> are global (App::goto_buffer_edge); < / > / home /
+            // end stay local aliases for the same motion.
+            (false, "<" | "home") => self.rebase_todo_goto(0),
+            (false, ">" | "end") => {
                 let n = self.rebase_todo.as_ref().map_or(0, |e| e.todo.lines.len());
                 self.rebase_todo_goto(n.saturating_sub(1));
             }
@@ -224,6 +227,12 @@ impl App {
         if let Some(ed) = self.rebase_todo.as_mut() {
             ed.cursor = i.min(ed.todo.lines.len().saturating_sub(1));
         }
+    }
+
+    /// M-< / M-> in the rebase todo buffer.
+    pub(super) fn rebase_todo_goto_edge(&mut self, end: bool) {
+        let n = self.rebase_todo.as_ref().map_or(0, |e| e.todo.lines.len());
+        self.rebase_todo_goto(if end { n.saturating_sub(1) } else { 0 });
     }
 
     fn rebase_todo_forward(&mut self, n: isize) {

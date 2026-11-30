@@ -1054,6 +1054,8 @@ impl App {
         match status_binding(key) {
             Some(Binding::Down | Binding::SectionForward) => self.view_scroll += 1,
             Some(Binding::Up | Binding::SectionBackward) => self.view_scroll = self.view_scroll.saturating_sub(1),
+            Some(Binding::BeginningOfBuffer) => self.view_scroll = 0,
+            Some(Binding::EndOfBuffer) => self.view_scroll = self.view_text_rows().saturating_sub(1),
             Some(Binding::KeyboardQuit) => self.set_msg("Quit"),
             _ => self.set_msg(&format!("{} is undefined", key.label())),
         }

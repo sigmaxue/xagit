@@ -18,6 +18,10 @@ impl Key {
         let code = match ev.code {
             // C-@ arrives as NUL, i.e. C-SPC
             KeyCode::Char('@') if ctrl => " ".into(),
+            // C-/ (and C-_) sends 0x1F, which crossterm reports as Ctrl+7.
+            // Emacs reads that byte as C-_ (undo), not as a digit argument,
+            // so normalize it before universal-argument can consume it.
+            KeyCode::Char('7') if ctrl && !meta => "_".into(),
             KeyCode::Char(c) => c.to_string(),
             KeyCode::Tab if shift => "backtab".into(),
             KeyCode::BackTab => "backtab".into(),
@@ -71,6 +75,8 @@ pub fn key_from_label(label: &str) -> Key {
         "SPC" | " " => Key { code: " ".into(), ctrl: false },
         "DEL" => Key { code: "backspace".into(), ctrl: false },
         "C-@" => Key { code: " ".into(), ctrl: true },
+        // C-7 and C-_ are the 0x1F byte a terminal sends for C-/ (undo).
+        "C-7" | "C-_" => Key { code: "_".into(), ctrl: true },
         l if l.len() > 2 && l.starts_with("M-") => {
             let k = key_from_label(&l[2..]);
             Key { code: format!("M-{}", k.code), ctrl: k.ctrl }
@@ -86,5 +92,23 @@ pub fn key_from_label(label: &str) -> Key {
             ctrl: false,
         },
         l => Key { code: l.to_string(), ctrl: false },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c_slash_from_a_terminal_is_undo_not_a_digit_argument() {
+        // 0x1F is C-/ / C-_; crossterm reports that byte as Ctrl+7.
+        let ev = KeyEvent::new(KeyCode::Char('7'), KeyModifiers::CONTROL);
+        assert_eq!(Key::from_event(&ev), Key { code: "_".into(), ctrl: true });
+        assert_eq!(key_from_label("C-7"), Key::from_event(&ev));
+        // the Emacs notations of the same undo key
+        assert_eq!(key_from_label("C-/"), Key { code: "/".into(), ctrl: true });
+        assert_eq!(key_from_label("C-_"), Key { code: "_".into(), ctrl: true });
+        // C-M-7 stays a digit argument
+        assert_eq!(key_from_label("C-M-7"), Key { code: "M-7".into(), ctrl: true });
     }
 }

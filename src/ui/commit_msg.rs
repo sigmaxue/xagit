@@ -241,6 +241,18 @@ impl Message {
         self.col = self.lines[self.row].chars().count();
     }
 
+    /// M-< / M-> (beginning-of-buffer / end-of-buffer): put the point on
+    /// the first / last line, at the start / end of that line.
+    pub fn goto_edge(&mut self, end: bool) {
+        self.last_edit = None;
+        self.row = if end { self.lines.len().saturating_sub(1) } else { 0 };
+        if end {
+            self.end();
+        } else {
+            self.home();
+        }
+    }
+
     pub fn insert(&mut self, c: char) {
         self.save(EditKind::Typing);
         let line = &mut self.lines[self.row];
@@ -338,6 +350,21 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn goto_edge_puts_the_point_on_the_first_or_last_line() {
+        let mut m = Message::new("one\ntwo\nthree", '#');
+        m.goto_edge(true);
+        assert_eq!((m.row, m.col), (2, 5));
+        m.goto_edge(false);
+        assert_eq!((m.row, m.col), (0, 0));
+        // a single-line buffer has both edges on that line
+        let mut one = Message::new("solo", '#');
+        one.goto_edge(true);
+        assert_eq!((one.row, one.col), (0, 4));
+        one.goto_edge(false);
+        assert_eq!((one.row, one.col), (0, 0));
+    }
 
     #[test]
     fn insert_text_is_one_undo_step() {

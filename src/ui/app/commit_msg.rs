@@ -26,6 +26,7 @@ COMMIT_EDITMSG — write the commit message, then C-c C-c
 C-c C-c  commit (git commit with this message)
 C-c C-k  cancel without committing
 C-n/C-p  next / previous line (also up / down)
+M-</M->  beginning / end of buffer
 M-p/M-n  previous / next block of non-comment lines (also M-up / M-down)
 C-a/C-e  beginning / end of line; C-b/C-f one character
 RET      new line; DEL deletes backwards; C-d deletes forward
@@ -102,6 +103,13 @@ impl App {
     /// The point's position shown in the mode line (tests).
     pub fn commit_msg_position(&self) -> Option<String> {
         self.commit_edit.as_ref().map(|e| e.message.position())
+    }
+
+    /// M-< / M-> in COMMIT_EDITMSG.
+    pub(super) fn commit_msg_goto_edge(&mut self, end: bool) {
+        if let Some(ed) = self.commit_edit.as_mut() {
+            ed.message.goto_edge(end);
+        }
     }
 
     fn commit_msg_close(&mut self) -> Option<CommitEdit> {

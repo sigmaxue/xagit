@@ -235,6 +235,8 @@ impl App {
                 ("M-p/M-n", "block"),
                 ("?", "help"),
             ]
+        } else if self.mode == BufferMode::Resolve && self.resolve.as_ref().is_some_and(|e| e.chooser) {
+            &[("1/2/3", "page A/B/C"), ("C-g/q", "cancel")]
         } else if self.mode == BufferMode::Resolve {
             &[
                 ("a/b/d", "ours/theirs/both"),

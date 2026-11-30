@@ -1010,6 +1010,9 @@ fn status_buffer_direct_keys() {
     assert_eq!(b("p"), Some(Binding::SectionBackward));
     assert_eq!(b("M-n"), Some(Binding::SiblingForward));
     assert_eq!(b("M-p"), Some(Binding::SiblingBackward));
+    // the global map: beginning-of-buffer / end-of-buffer
+    assert_eq!(b("M-<"), Some(Binding::BeginningOfBuffer));
+    assert_eq!(b("M->"), Some(Binding::EndOfBuffer));
     assert_eq!(b("C-<tab>"), Some(Binding::Cycle));
     assert_eq!(b("<backtab>"), Some(Binding::CycleGlobal));
     assert_eq!(b("1"), Some(Binding::ShowLevel(1)));

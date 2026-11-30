@@ -561,41 +561,115 @@ fn finish_hints_the_operation_specific_continue_key() {
     assert!(!app.message().contains("r r"), "{}", app.message());
 }
 
-// ---- C-x C-o N: select page A, B or C; C is an editable merge result ----
+// ---- C-x o: the 1/2/3 page chooser; C is an editable merge result ----
 
 /// The rows of the view as plain text.
 fn view_texts(app: &App) -> Vec<String> {
     app.resolve_view(40, 80).into_iter().map(|(t, _)| t).collect()
 }
 
+/// The chooser at several body heights: the three-pane frame stays, but each
+/// pane holds only its number instead of file content.
+fn assert_chooser_panes(app: &App) {
+    for body in [5usize, 12, 24, 40] {
+        let view: Vec<String> = app.resolve_view(body, 80).into_iter().map(|(t, _)| t).collect();
+        // the A/B columns (titles + separator) and the C window stay
+        assert!(view.iter().any(|l| l.contains("A: ") && l.contains("B: ") && l.contains('│')), "body {body}: {view:?}");
+        let c = view.iter().position(|l| l.contains("C: merge result")).unwrap_or_else(|| panic!("no C window at body {body}: {view:?}"));
+        // 1 and 2 sit at the start of the A and B columns, 3 in the C window
+        let pair = view
+            .iter()
+            .find(|l| l.split_once('│').is_some_and(|(a, b)| a.trim_start().starts_with('1') && b.trim_start().starts_with('2')))
+            .unwrap_or_else(|| panic!("no 1 / 2 in the columns at body {body}: {view:?}"));
+        assert!(pair.contains('│'), "{pair:?}");
+        assert!(view[c + 1..].iter().any(|l| l.trim() == "3"), "body {body}: {view:?}");
+        // not a vertical list of bare numbers, and no file content
+        assert!(!view.iter().any(|l| l.trim() == "1" || l.trim() == "2"), "body {body}: {view:?}");
+        assert!(!view.iter().any(|l| ["TOPIC line", "MASTER line", "<<<<<<<", "Conflict 1"].iter().any(|s| l.contains(s))), "body {body}: {view:?}");
+    }
+}
+
 #[test]
-fn c_x_c_o_selects_the_page() {
+fn c_x_o_shows_the_three_panes_and_selects_the_page() {
     let (_td, g) = conflict_repo();
     let mut app = App::new(g);
     open(&mut app);
     assert_eq!(app.resolve_page(), None);
-    press(&mut app, &["C-x", "C-o", "2"]);
+    assert_eq!(app.resolve_chooser(), Some(false));
+    // the normal view has the A/B columns and the C result window
+    let view = view_texts(&app);
+    assert!(view.iter().any(|l| l.contains('│')), "{view:?}");
+    assert!(view.iter().any(|l| l.contains("C: merge result")), "{view:?}");
+
+    // C-x o keeps the frame but replaces each pane's content with a number
+    press(&mut app, &["C-x", "o"]);
+    assert_eq!(app.resolve_chooser(), Some(true));
+    assert_chooser_panes(&app);
+    assert_eq!(app.resolve_page(), None);
+
+    // a digit selects the page and brings the file contents back
+    press(&mut app, &["2"]);
+    assert_eq!(app.resolve_chooser(), Some(false));
     assert_eq!(app.resolve_page(), Some("B"));
-    press(&mut app, &["C-x", "C-o", "3"]);
+    let view = view_texts(&app);
+    assert!(view.iter().any(|l| l.contains("B*: ")), "{view:?}");
+    assert!(view.iter().any(|l| l.contains("C: merge result")), "{view:?}");
+
+    press(&mut app, &["C-x", "o", "3"]);
     assert_eq!(app.resolve_page(), Some("C"));
-    press(&mut app, &["C-x", "C-o", "1"]);
+    assert_eq!(app.resolve_chooser(), Some(false));
+    press(&mut app, &["C-x", "o", "1"]);
     assert_eq!(app.resolve_page(), Some("A"));
-    // anything else after C-x C-o is refused and keeps the page
-    press(&mut app, &["C-x", "C-o", "9"]);
-    assert!(app.message().contains("is undefined"), "{}", app.message());
-    assert_eq!(app.resolve_page(), Some("A"));
-    // neither old prefix selects a page any more
-    press(&mut app, &["C-x", "0", "2"]);
-    assert_eq!(app.resolve_page(), Some("A"), "{}", app.message());
-    press(&mut app, &["C-x", "o", "2"]);
-    assert_eq!(app.resolve_page(), Some("A"), "{}", app.message());
-    assert_eq!(app.mode(), &BufferMode::Resolve);
-    // the selected page is shown in the titles
+    assert_eq!(app.resolve_chooser(), Some(false));
     let view = view_texts(&app);
     assert!(view.iter().any(|l| l.contains("A*: ")), "{view:?}");
     // the other C-x keys still work after a page was selected
     press(&mut app, &["C-x", "C-g"]);
     assert_eq!(app.mode(), &BufferMode::Resolve);
+}
+
+#[test]
+fn the_chooser_cancels_and_refuses_other_keys() {
+    let (_td, g) = conflict_repo();
+    let mut app = App::new(g);
+    open(&mut app);
+    press(&mut app, &["C-x", "o", "9"]);
+    // an invalid key leaves the chooser in front, with a hint
+    assert_eq!(app.resolve_chooser(), Some(true));
+    assert!(app.message().contains("is undefined"), "{}", app.message());
+    assert_chooser_panes(&app);
+    assert_eq!(app.resolve_page(), None);
+    // C-g cancels: the file content is back, the page did not change
+    press(&mut app, &["C-g"]);
+    assert_eq!(app.resolve_chooser(), Some(false));
+    assert_eq!(app.resolve_page(), None);
+    assert_eq!(app.mode(), &BufferMode::Resolve);
+    assert!(view_texts(&app).iter().any(|l| l.contains('│')));
+    // q cancels as well
+    press(&mut app, &["C-x", "o", "q"]);
+    assert_eq!(app.resolve_chooser(), Some(false));
+    assert_eq!(app.resolve_page(), None);
+    assert_eq!(app.mode(), &BufferMode::Resolve);
+    // C-x 0 and C-x C-o are NOT the chooser key
+    press(&mut app, &["C-x", "0", "2"]);
+    assert_eq!(app.resolve_page(), None, "{}", app.message());
+    press(&mut app, &["C-x", "C-o", "2"]);
+    assert_eq!(app.resolve_page(), None, "{}", app.message());
+    assert_eq!(app.resolve_chooser(), Some(false));
+}
+
+#[test]
+fn the_chooser_works_from_page_c_without_typing_the_digit() {
+    let (_td, g) = conflict_repo();
+    let mut app = App::new(g);
+    open(&mut app);
+    press(&mut app, &["C-x", "o", "3"]);
+    let text = app.resolve_c_text().unwrap();
+    // on page C digits are normally text, but the chooser owns them
+    press(&mut app, &["C-x", "o", "1"]);
+    assert_eq!(app.resolve_page(), Some("A"));
+    assert_eq!(app.resolve_c_text().unwrap(), text, "the digit was typed into C");
+    assert!(view_texts(&app).iter().any(|l| l.contains("A*: ")));
 }
 
 #[test]
@@ -605,16 +679,16 @@ fn page_a_and_b_copy_their_own_lines() {
     open(&mut app);
     // rebase: A (left) = topic, B (right) = master. Rows: 0 top, 1 header,
     // 2 titles, 3 the pair, 4 blank, 5 mid, 6 bottom.
-    press(&mut app, &["C-x", "C-o", "1"]);
+    press(&mut app, &["C-x", "o", "1"]);
     assert_eq!(app.resolve_page_cursor(), Some(1));
     press(&mut app, &["C-n", "C-n", "M-w"]);
     assert_eq!(app.resolve_page_cursor(), Some(3));
     assert_eq!(app.resolve_kill().as_deref(), Some("TOPIC line\n"));
     // page B at the same row copies the other side
-    press(&mut app, &["C-x", "C-o", "2", "w"]);
+    press(&mut app, &["C-x", "o", "2", "w"]);
     assert_eq!(app.resolve_kill().as_deref(), Some("MASTER line\n"));
     // a marked region copies the text rows of the page (header and titles have none)
-    press(&mut app, &["C-x", "C-o", "1", "C-p", "C-p", "C-p", "C-SPC", "C-n", "C-n", "C-n", "C-n", "M-w"]);
+    press(&mut app, &["C-x", "o", "1", "C-p", "C-p", "C-p", "M-m", "C-n", "C-n", "C-n", "C-n", "M-w"]);
     assert_eq!(app.resolve_page_cursor(), Some(4));
     assert_eq!(app.resolve_kill().as_deref(), Some("top\nTOPIC line\n"));
     // the cursor on a conflict header has nothing to copy
@@ -625,11 +699,38 @@ fn page_a_and_b_copy_their_own_lines() {
 }
 
 #[test]
+fn m_m_sets_the_mark_and_the_old_keys_do_not() {
+    let (_td, g) = conflict_repo();
+    let mut app = App::new(g);
+    open(&mut app);
+    press(&mut app, &["C-x", "o", "1"]);
+    assert_eq!(app.resolve_page_cursor(), Some(1));
+    assert_eq!(app.resolve_mark(), None);
+    // neither C-SPC nor C-m / RET set a mark in this view
+    for key in ["C-SPC", "C-m", "RET"] {
+        press(&mut app, &[key]);
+        assert_eq!(app.resolve_mark(), None, "{key}: {}", app.message());
+        assert!(app.message().contains("is undefined"), "{key}: {}", app.message());
+    }
+    // M-m (Alt-m) sets the mark at the line cursor
+    press(&mut app, &["M-m"]);
+    assert_eq!(app.resolve_mark(), Some(1), "{}", app.message());
+    assert!(app.message().contains("Mark set"), "{}", app.message());
+    // C-g clears it
+    press(&mut app, &["C-g"]);
+    assert_eq!(app.resolve_mark(), None);
+    // page C has no line cursor: M-m is not a mark key there
+    press(&mut app, &["C-x", "o", "3", "M-m"]);
+    assert_eq!(app.resolve_mark(), None);
+    assert_eq!(app.mode(), &BufferMode::Resolve);
+}
+
+#[test]
 fn page_c_edits_and_takes_the_copied_lines() {
     let (_td, g) = conflict_repo();
     let mut app = App::new(g.clone());
     open(&mut app);
-    press(&mut app, &["C-x", "C-o", "1", "C-n", "C-n", "M-w", "C-x", "C-o", "3"]);
+    press(&mut app, &["C-x", "o", "1", "C-n", "C-n", "M-w", "C-x", "o", "3"]);
     assert_eq!(app.resolve_page(), Some("C"));
     // C starts as the merge result (markers of the undecided conflict),
     // the point on the first line of the current conflict
@@ -664,11 +765,28 @@ fn page_c_edits_and_takes_the_copied_lines() {
 }
 
 #[test]
+fn c_slash_from_a_terminal_undoes_on_page_c() {
+    let (_td, g) = conflict_repo();
+    let mut app = App::new(g);
+    open(&mut app);
+    press(&mut app, &["C-x", "o", "3"]);
+    let before = app.resolve_c_text().unwrap();
+    press(&mut app, &["x"]);
+    assert_ne!(app.resolve_c_text().unwrap(), before);
+    // A terminal sends C-/ as 0x1F ("C-7" in Emacs notation).  It must
+    // undo, not be swallowed as a C-7 digit argument.
+    press(&mut app, &["C-7"]);
+    assert_eq!(app.resolve_c_text().unwrap(), before, "{}", app.message());
+    assert!(app.message().contains("Undo"), "{}", app.message());
+    assert_eq!(app.mode(), &BufferMode::Resolve);
+}
+
+#[test]
 fn leftover_markers_in_c_are_not_staged() {
     let (_td, g) = conflict_repo();
     let mut app = App::new(g.clone());
     open(&mut app);
-    press(&mut app, &["C-x", "C-o", "3", "C-p", "z", "C-c", "C-c"]);
+    press(&mut app, &["C-x", "o", "3", "C-p", "z", "C-c", "C-c"]);
     let text = read(&g, "f.txt");
     assert!(text.starts_with("ztop\n<<<<<<<"), "{text}");
     assert!(app.message().contains("still unresolved"), "{}", app.message());
@@ -681,16 +799,16 @@ fn decisions_ask_before_dropping_hand_edits() {
     let mut app = App::new(g);
     open(&mut app);
     // C opened but not edited: a decision just rebuilds it
-    press(&mut app, &["C-x", "C-o", "3", "C-x", "C-o", "1", "a"]);
+    press(&mut app, &["C-x", "o", "3", "C-x", "o", "1", "a"]);
     assert_eq!(app.resolve_choices().unwrap(), [Choice::A]);
-    press(&mut app, &["C-x", "C-o", "3"]);
+    press(&mut app, &["C-x", "o", "3"]);
     assert!(!app.resolve_c_text().unwrap().contains("<<<<<<<"));
 
     // hand edits are only dropped after a yes
     press(&mut app, &["x"]);
     let edited = app.resolve_c_text().unwrap();
     assert!(edited.contains('x'), "{edited}");
-    press(&mut app, &["C-x", "C-o", "1"]);
+    press(&mut app, &["C-x", "o", "1"]);
     app.script_answers(&["no"]);
     press(&mut app, &["b"]);
     assert_eq!(app.resolve_choices().unwrap(), [Choice::A]);
@@ -707,7 +825,7 @@ fn cancelling_asks_about_hand_edits() {
     let mut app = App::new(g.clone());
     open(&mut app);
     let before = read(&g, "f.txt");
-    press(&mut app, &["C-x", "C-o", "3", "x"]);
+    press(&mut app, &["C-x", "o", "3", "x"]);
     app.script_answers(&["n"]);
     press(&mut app, &["C-c", "C-k"]);
     assert_eq!(app.mode(), &BufferMode::Resolve);

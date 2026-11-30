@@ -391,3 +391,16 @@ fn empty_log_ranges_are_left_out() {
     assert!(lines.iter().any(|l| l == "Unmerged into base (1)"), "{lines:?}");
     assert!(lines.iter().any(|l| l == "Unpulled from base (1)"), "{lines:?}");
 }
+
+/// M-< / M-> are global: beginning / end of the Magit buffer in front.
+#[test]
+fn m_less_and_m_greater_go_to_the_first_and_last_line() {
+    let (_td, g) = two_hunk_repo();
+    let mut app = App::new(g);
+    let lines: Vec<String> = app.visible_lines().iter().map(|l| l.text.clone()).collect();
+    assert!(lines.len() > 2, "{lines:?}");
+    press(&mut app, &["M->"]);
+    assert_eq!(app.point_text(), lines.last().unwrap());
+    press(&mut app, &["M-<"]);
+    assert_eq!(app.point_text(), lines.first().unwrap());
+}
