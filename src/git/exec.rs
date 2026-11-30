@@ -306,10 +306,15 @@ impl Git {
             return Ok(dotgit);
         }
         if dotgit.is_file() {
-            // gitfile: "gitdir: /path/to/real/gitdir"
+            // gitfile: "gitdir: /path/to/real/gitdir". Submodules and linked
+            // worktrees store a path relative to the directory containing the
+            // gitfile, not to the process' cwd; resolving it against the
+            // toplevel is required for rebase/merge state to be found.
             let txt = std::fs::read_to_string(&dotgit)?;
             if let Some(p) = txt.strip_prefix("gitdir:") {
-                return Ok(PathBuf::from(p.trim()));
+                let p = PathBuf::from(p.trim());
+                let p = if p.is_absolute() { p } else { toplevel.join(p) };
+                return Ok(std::fs::canonicalize(&p).unwrap_or(p));
             }
         }
         bail!("cannot locate .git directory");

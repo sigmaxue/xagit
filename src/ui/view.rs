@@ -1063,19 +1063,6 @@ fn sequencer_sequence(g: &Git) -> Option<(String, Vec<SeqLine>)> {
     Some((title.into(), lines))
 }
 
-/// The sequence section of the operation in progress as plain rows (the
-/// title, then the pick / join / done / onto lines with the face of their
-/// type word), for the views that show a conflict out of the status buffer.
-/// Empty without a rebase, cherry-pick, revert or am in progress.
-pub fn sequence_rows(g: &Git) -> Vec<(String, Face)> {
-    let Some((title, lines)) = rebase_sequence(g).or_else(|| am_sequence(g)).or_else(|| sequencer_sequence(g)) else {
-        return Vec::new();
-    };
-    let mut rows = vec![(title, Face::SectionHeading)];
-    rows.extend(lines.into_iter().map(|(_, text, face)| (text, face)));
-    rows
-}
-
 /// magit-insert-bisect-output / -rest / -log
 fn insert_bisect(b: &mut Builder, g: &Git) {
     if !g.bisect_in_progress() {

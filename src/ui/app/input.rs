@@ -445,6 +445,16 @@ impl App {
         }
     }
 
+    /// The echo area of a view with its own key map (the built-in conflict
+    /// resolution view).  Long feedback there is ordinary, e.g. a stopped
+    /// commit's subject in a side name: opening "Operation details" would
+    /// replace the view and leave every a/b/n/q key unbound.  Keeps only
+    /// the first line and never opens a text view.
+    pub(super) fn set_echo(&mut self, m: &str) {
+        let text = crate::git::exec::sanitize(m);
+        self.message = text.lines().next().unwrap_or("").to_string();
+    }
+
     /// Report a failed command with the whole error chain (anyhow's `{:#}`
     /// includes the git stderr attached as context). A command that stopped
     /// with conflicts is a state of the operation, not a failure: name the

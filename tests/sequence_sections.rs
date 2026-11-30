@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use xagit_lib::prelude::*;
-use xagit_lib::ui::app::App;
+use xagit_lib::ui::app::{App, BufferMode};
 use xagit_lib::ui::theme::Face;
 
 fn git(g: &Git, args: &[&str]) {
@@ -89,6 +89,77 @@ fn stopped_commit_states() {
     app.refresh();
     assert!(texts(&app).iter().any(|l| l.starts_with("gone ") && l.ends_with(" t2")), "{:?}", texts(&app));
     assert_eq!(word_face(&app, "gone"), Some(Face::SequenceDrop));
+}
+
+/// A submodule's `.git` is a file whose gitdir path is relative to the
+/// worktree, not to the process' cwd. The rebase sequence section used to
+/// be missing there because rebase_in_progress() looked in the wrong dir.
+fn submodule_style_rebase_conflict() -> (TempDir, Git) {
+    let td = TempDir::new().unwrap();
+    let work = td.path().join("work");
+    std::fs::create_dir_all(work.join("nested")).unwrap();
+    git_init(&work);
+    let g = Git::discover(&work).unwrap();
+    git(&g, &["config", "user.name", "t"]);
+    git(&g, &["config", "user.email", "t@t"]);
+    write(&g, "f.txt", "base\n");
+    git(&g, &["add", "."]);
+    git(&g, &["commit", "-q", "-m", "base"]);
+    git(&g, &["checkout", "-q", "-b", "topic"]);
+    write(&g, "f.txt", "topic\n");
+    git(&g, &["commit", "-q", "-am", "t1"]);
+    git(&g, &["checkout", "-q", "master"]);
+    write(&g, "f.txt", "master\n");
+    git(&g, &["commit", "-q", "-am", "m"]);
+    git(&g, &["checkout", "-q", "topic"]);
+    let _ = g.git_string(&["rebase", "master"]);
+    assert!(g.rebase_in_progress());
+
+    let module = td.path().join("module");
+    std::fs::rename(work.join(".git"), &module).unwrap();
+    std::fs::write(work.join(".git"), "gitdir: ../module\n").unwrap();
+    (td, g)
+}
+
+#[test]
+fn relative_gitfile_keeps_rebase_sequence_visible() {
+    let (td, _g) = submodule_style_rebase_conflict();
+    let work = td.path().join("work");
+    let g = Git::discover(&work.join("nested")).unwrap();
+    assert!(g.gitdir.is_absolute(), "gitdir must be absolute: {:?}", g.gitdir);
+    assert!(g.gitdir.join("rebase-merge").is_dir(), "wrong gitdir: {:?}", g.gitdir);
+    assert!(g.rebase_in_progress());
+
+    let mut app = App::new(g.clone());
+    app.press("M-4").unwrap();
+    let t = texts(&app);
+    assert!(t.iter().any(|l| l.starts_with("Rebasing topic onto master")), "{t:?}");
+    assert!(t.iter().any(|l| l.starts_with("join ") && l.ends_with(" t1")), "{t:?}");
+    assert!(t.iter().any(|l| l.starts_with("onto ") && l.ends_with(" m")), "{t:?}");
+}
+
+#[test]
+fn relative_gitfile_keeps_the_sequence_out_of_the_resolve_view() {
+    let (td, _g) = submodule_style_rebase_conflict();
+    let work = td.path().join("work");
+    let g = Git::discover(&work.join("nested")).unwrap();
+    assert!(g.gitdir.is_absolute(), "gitdir must be absolute: {:?}", g.gitdir);
+    assert!(g.rebase_in_progress());
+    // the status buffer still owns the rebase sequence
+    let mut status = App::new(g.clone());
+    status.press("M-4").unwrap();
+    let t = texts(&status);
+    assert!(t.iter().any(|l| l.starts_with("Rebasing topic onto master")), "{t:?}");
+    assert!(t.iter().any(|l| l.starts_with("join ") && l.ends_with(" t1")), "{t:?}");
+    // the resolution view shows only A / B / C
+    let mut app = App::new(g);
+    app.press("e").unwrap();
+    assert_eq!(app.mode(), &BufferMode::Resolve, "{}", app.message());
+    let view: Vec<String> = app.resolve_view(21, 100).into_iter().map(|(t, _)| t).collect();
+    assert!(!view.iter().any(|l| l.contains("Rebasing")), "{view:?}");
+    assert!(!view.iter().any(|l| l.trim_start().starts_with("join ")), "{view:?}");
+    assert!(!view.iter().any(|l| l.trim_start().starts_with("onto ")), "{view:?}");
+    assert!(view.iter().any(|l| l.contains("C: merge result")), "{view:?}");
 }
 
 #[test]

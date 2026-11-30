@@ -8,7 +8,7 @@
 //! page, C-c C-c writes the file back and stages it, C-c C-k cancels
 //! without touching the file.
 //!
-//! C-x 0 1/2/3 select a page — A, B or C (the merge result).  A and B get
+//! C-x C-o 1/2/3 select a page — A, B or C (the merge result).  A and B get
 //! a line cursor to copy lines from (C-SPC mark, M-w copy); C becomes an
 //! editable text buffer (typing, C-y yanks the copied lines) whose text is
 //! what C-c C-c writes.
@@ -17,7 +17,7 @@ use super::*;
 use crate::ui::commit_msg::Message;
 use crate::ui::resolve::{Choice, ResolveFile};
 
-/// The page selected with C-x 0 N: A and B are the two versions, C the
+/// The page selected with C-x C-o N: A and B are the two versions, C the
 /// merge result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolvePage {
@@ -56,10 +56,10 @@ pub struct ResolveEdit {
     /// (lower, the side being merged / picked / rebased)
     pub a_name: String,
     pub b_name: String,
-    /// the page selected with C-x 0 N (None: the plain overview)
+    /// the page selected with C-x C-o N (None: the plain overview)
     pub page: Option<ResolvePage>,
-    /// C-x 0 was typed: the next key is the page number
-    pub cx0: bool,
+    /// C-x C-o was typed: the next key is the page number
+    pub cxco: bool,
     /// the display row of the line cursor on page A / B
     pub pcur: usize,
     /// the display row where C-SPC set the mark on page A / B
@@ -70,9 +70,6 @@ pub struct ResolveEdit {
     pub c_base: Vec<String>,
     /// the lines copied with M-w, yanked into C with C-y
     pub kill: String,
-    /// the sequence of the operation in progress (the status buffer's
-    /// "Rebasing A onto B" with its pick / join / done / onto lines)
-    pub sequence: Vec<(String, Face)>,
 }
 
 impl ResolveEdit {
@@ -146,16 +143,15 @@ the columns shows A / B / + / ? for each line. A partly decided conflict
 keeps its markers until every line has a decision.
 B        keep the base version (diff3 conflicts only; whole conflict)
 !        recompute the differences from the file on disk
-The top shows the sequence of the rebase / cherry-pick / revert / am, as in
-the status buffer: join (the step being resolved), pick (still to apply),
-done and onto; a long one is cut around the current step with \"… N more\".
+The rebase / cherry-pick / revert / am sequence stays in the status buffer;
+this view shows only the A and B columns and the C merge result.
 The bottom window (C) shows the merge result as it will be saved: the
 current difference is highlighted, undecided ones still show their markers.
 
 SPC/DEL  page down / up (also C-v / M-v, PgDn / PgUp)
 up/down  scroll one line
 
-Pages (C-x 0 N): C-x 0 1 selects page A, C-x 0 2 page B, C-x 0 3 page C.
+Pages (C-x C-o N): C-x C-o 1 selects page A, C-x C-o 2 page B, C-x C-o 3 page C.
 On page A / B a line cursor appears: C-n/C-p (up/down, PgDn/PgUp) move it,
 C-SPC sets the mark, M-w (or w) copies the marked lines (else the line at
 the cursor) of that page; n/p, a/b/+/r keep working.  Page C is the merge
@@ -167,7 +163,7 @@ discard them.
 q        quit: \"Conflict resolution finished; save FILE?\" (yes saves and,
          when no conflict markers remain, stages the file)
 C-c C-c  save without asking; C-c C-k cancel without saving
-(on page C, q is typed too: leave with C-c C-c / C-c C-k, or C-x 0 1/2)
+(on page C, q is typed too: leave with C-c C-c / C-c C-k, or C-x C-o 1/2)
 ?        show this help (C-h on page C, where ? is typed)
 
 Not supported in this single view: ## / #h / #f (skip regions),
@@ -201,7 +197,7 @@ impl App {
         let text = std::fs::read(&abs).map_err(|e| anyhow::anyhow!("Cannot read {file}: {e}"))?;
         let mut parsed = ResolveFile::parse(&file, &text);
         if parsed.regions.is_empty() {
-            self.set_msg(&format!("No conflict markers in {file} (use E t for git mergetool)"));
+            self.set_echo(&format!("No conflict markers in {file} (use E t for git mergetool)"));
             return Ok(false);
         }
         let (mut a_name, mut b_name) = self.resolve_side_names(&parsed);
@@ -223,16 +219,15 @@ impl App {
             a_name,
             b_name,
             page: None,
-            cx0: false,
+            cxco: false,
             pcur: 0,
             mark: None,
             c: None,
             c_base: Vec::new(),
             kill: String::new(),
-            sequence: crate::ui::view::sequence_rows(&self.git),
         });
         self.setup_buffer(BufferMode::Resolve, Vec::new());
-        self.set_msg("Type ? for help (n/p move, a/b/+ choose, * for line-wise, q to finish)");
+        self.set_echo("Type ? for help (n/p move, a/b/+ choose, * for line-wise, q to finish)");
         Ok(true)
     }
 
@@ -341,7 +336,7 @@ impl App {
             .collect()
     }
 
-    /// The page selected with C-x 0 N (tests).
+    /// The page selected with C-x C-o N (tests).
     pub fn resolve_page(&self) -> Option<&'static str> {
         self.resolve.as_ref().and_then(|e| e.page).map(ResolvePage::name)
     }
@@ -395,11 +390,11 @@ impl App {
             } else {
                 ed.file.regions.iter().map(|r| r.unresolved_units()).sum()
             };
-            self.set_msg(&format!("Wrote {path}: {remaining} line(s)/conflict(s) still unresolved"));
+            self.set_echo(&format!("Wrote {path}: {remaining} line(s)/conflict(s) still unresolved"));
         } else {
             self.git.stage(&path)?;
             let hint = self.resolve_continue_hint();
-            self.set_msg(&format!("Resolved and staged {path} ({hint})"));
+            self.set_echo(&format!("Resolved and staged {path} ({hint})"));
         }
         self.refresh();
         Ok(())
@@ -435,7 +430,7 @@ impl App {
             self.resolve_finish()
         } else {
             self.resolve_close();
-            self.set_msg(&format!("{path} not saved"));
+            self.set_echo(&format!("{path} not saved"));
             self.refresh();
             Ok(())
         }
@@ -448,7 +443,7 @@ impl App {
         let text = std::fs::read(self.git.toplevel.join(&path)).map_err(|e| anyhow::anyhow!("Cannot read {path}: {e}"))?;
         let mut parsed = ResolveFile::parse(&path, &text);
         if parsed.regions.is_empty() {
-            self.set_msg(&format!("No conflict markers left in {path}"));
+            self.set_echo(&format!("No conflict markers left in {path}"));
             return Ok(());
         }
         // keep the rebase column order (target on the right) on a recompute
@@ -456,9 +451,7 @@ impl App {
             parsed.swap_sides();
         }
         let n = parsed.regions.len();
-        let sequence = crate::ui::view::sequence_rows(&self.git);
         let ed = self.resolve.as_mut().unwrap();
-        ed.sequence = sequence;
         ed.file = parsed;
         ed.cursor = ed.cursor.min(n - 1);
         ed.row = 0;
@@ -468,7 +461,7 @@ impl App {
         ed.c_base.clear();
         ed.mark = None;
         ed.pcur = ed.top;
-        self.set_msg(&format!("{n} difference(s) recomputed"));
+        self.set_echo(&format!("{n} difference(s) recomputed"));
         Ok(())
     }
 
@@ -479,7 +472,7 @@ impl App {
         let Some(ed) = self.resolve.as_mut() else { return };
         let count = ed.file.regions.len();
         if n < 1 || n as usize > count {
-            self.set_msg(&format!("Bad difference number, {n}. Valid numbers are 1 to {count}"));
+            self.set_echo(&format!("Bad difference number, {n}. Valid numbers are 1 to {count}"));
             return;
         }
         ed.cursor = n as usize - 1;
@@ -493,7 +486,7 @@ impl App {
             return Ok(());
         }
         self.resolve_close();
-        self.set_msg("Conflict resolution cancelled");
+        self.set_echo("Conflict resolution cancelled");
         self.refresh();
         Ok(())
     }
@@ -503,16 +496,16 @@ impl App {
         if self.mode != BufferMode::Resolve || self.view_text.is_some() || self.resolve.is_none() {
             return Ok(false);
         }
-        // C-x 0 N: select page A, B or C
-        if std::mem::take(&mut self.resolve.as_mut().unwrap().cx0) {
+        // C-x C-o N: select page A, B or C
+        if std::mem::take(&mut self.resolve.as_mut().unwrap().cxco) {
             self.resolve_select_page(key);
             return Ok(true);
         }
         if self.cx_prefix {
-            if !key.ctrl && key.code == "0" {
+            if key.ctrl && key.code == "o" {
                 self.cx_prefix = false;
-                self.resolve.as_mut().unwrap().cx0 = true;
-                self.set_msg("C-x 0- (1: page A, 2: page B, 3: page C)");
+                self.resolve.as_mut().unwrap().cxco = true;
+                self.set_echo("C-x C-o- (1: page A, 2: page B, 3: page C)");
                 return Ok(true);
             }
             return Ok(false);
@@ -524,13 +517,13 @@ impl App {
             match (key.ctrl, key.code.as_str()) {
                 (true, "c") => self.resolve_finish()?,
                 (true, "k") => self.resolve_cancel()?,
-                _ => self.set_msg(&format!("C-c {} is undefined", key.label())),
+                _ => self.set_echo(&format!("C-c {} is undefined", key.label())),
             }
             return Ok(true);
         }
         if key.ctrl && key.code == "c" {
             self.resolve.as_mut().unwrap().cc = true;
-            self.set_msg("C-c-");
+            self.set_echo("C-c-");
             return Ok(true);
         }
         let page = self.resolve.as_ref().unwrap().page;
@@ -551,12 +544,12 @@ impl App {
             (true, " ") if ab => {
                 let ed = self.resolve.as_mut().unwrap();
                 ed.mark = Some(ed.pcur);
-                self.set_msg("Mark set");
+                self.set_echo("Mark set");
             }
             (false, "M-w" | "w") if ab => self.resolve_page_copy(),
             (true, "g") if ab && self.resolve.as_ref().unwrap().mark.is_some() => {
                 self.resolve.as_mut().unwrap().mark = None;
-                self.set_msg("Quit");
+                self.set_echo("Quit");
             }
             // movement between conflicts (scrolls the new block into view)
             (false, "n") | (true, "n") => self.resolve_move(1),
@@ -583,19 +576,19 @@ impl App {
                 self.view_scroll = 0;
             }
             (false, "q") => self.resolve_quit()?,
-            _ => self.set_msg(&format!("{} is undefined", key.label())),
+            _ => self.set_echo(&format!("{} is undefined", key.label())),
         }
         Ok(true)
     }
 
-    /// The key after C-x 0: 1 / 2 / 3 select page A / B / C.
+    /// The key after C-x C-o: 1 / 2 / 3 select page A / B / C.
     fn resolve_select_page(&mut self, key: &Key) {
         let page = match (key.ctrl, key.code.as_str()) {
             (false, "1") => ResolvePage::A,
             (false, "2") => ResolvePage::B,
             (false, "3") => ResolvePage::C,
-            (true, "g") => return self.set_msg("Quit"),
-            _ => return self.set_msg(&format!("C-x 0 {} is undefined (use 1, 2 or 3)", key.label())),
+            (true, "g") => return self.set_echo("Quit"),
+            _ => return self.set_echo(&format!("C-x C-o {} is undefined (use 1, 2 or 3)", key.label())),
         };
         let Some(ed) = self.resolve.as_mut() else { return };
         let first = ed.page.is_none();
@@ -604,19 +597,19 @@ impl App {
             ResolvePage::C => {
                 ed.mark = None;
                 ed.c_open();
-                "Page C: edit the merge result (C-y yanks copied lines, C-c C-c saves, C-x 0 1/2 back)".to_string()
+                "Page C: edit the merge result (C-y yanks copied lines, C-c C-c saves, C-x C-o 1/2 back)".to_string()
             }
             _ => {
                 if first {
                     ed.pcur = Self::resolve_conflict_row(ed, ed.cursor);
                 }
                 format!(
-                    "Page {}: C-n/C-p move, C-SPC mark, M-w copy, C-x 0 3 edit C",
+                    "Page {}: C-n/C-p move, C-SPC mark, M-w copy, C-x C-o 3 edit C",
                     page.name()
                 )
             }
         };
-        self.set_msg(&msg);
+        self.set_echo(&msg);
     }
 
     /// Before a decision rebuilds C: hand edits are only dropped after a
@@ -625,7 +618,7 @@ impl App {
         if self.resolve.as_ref().is_some_and(|e| e.c_edited())
             && !self.yes_or_no_p("C has manual edits; discard them? ")?
         {
-            self.set_msg("C kept");
+            self.set_echo("C kept");
             return Ok(false);
         }
         if let Some(ed) = self.resolve.as_mut() {
@@ -666,10 +659,10 @@ impl App {
             } else {
                 let n = lines.len();
                 ed.kill = format!("{}\n", lines.join("\n"));
-                format!("Copied {n} line(s) from page {} (C-x 0 3, then C-y yanks into C)", page.name())
+                format!("Copied {n} line(s) from page {} (C-x C-o 3, then C-y yanks into C)", page.name())
             }
         };
-        self.set_msg(&msg);
+        self.set_echo(&msg);
     }
 
     /// Number of rows of the C window (tests have no terminal: 24 rows).
@@ -725,7 +718,7 @@ impl App {
             self.view_scroll = 0;
         }
         if let Some(msg) = msg {
-            self.set_msg(&msg);
+            self.set_echo(&msg);
         }
         Ok(true)
     }
@@ -735,54 +728,7 @@ impl App {
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         let body = (h as usize).saturating_sub(3).max(1);
         let top_h = Self::resolve_split(body).0;
-        let pre = self.resolve.as_ref().map_or(0, |e| Self::resolve_preface(e, top_h).len());
-        top_h.saturating_sub(pre).max(1) as isize
-    }
-
-    /// The rows of the operation's sequence shown above the A/B window, so
-    /// the step being resolved (join / stop), what is still to pick and the
-    /// onto commit stay in view: at most half of the window.  A longer
-    /// sequence is cut around the current step with "… N more" rows.
-    fn resolve_preface(ed: &ResolveEdit, top_h: usize) -> Vec<(String, Face)> {
-        if ed.sequence.len() < 2 || top_h < 8 {
-            return Vec::new();
-        }
-        let total = (top_h / 2).clamp(4, 12);
-        if ed.sequence.len() <= total {
-            return ed.sequence.clone();
-        }
-        let mut rows = vec![ed.sequence[0].clone()];
-        let lines = &ed.sequence[1..];
-        let (body, onto) = match lines.split_last() {
-            Some((l, b)) if l.0.starts_with("onto ") => (b, Some(l.clone())),
-            _ => (lines, None),
-        };
-        let room = total - 1 - usize::from(onto.is_some());
-        let current = ["join", "stop", "like", "work", "goal", "same", "gone", "void"];
-        let cur = body
-            .iter()
-            .position(|(t, _)| current.contains(&t.split(' ').next().unwrap_or("")))
-            .unwrap_or(body.len().saturating_sub(1));
-        // the widest window around the current step that still leaves a
-        // row for each "… N more" marker it needs
-        let (mut start, mut end) = (0, body.len().min(room));
-        for w in (1..=room.min(body.len())).rev() {
-            let s0 = cur.saturating_sub(w / 2).min(body.len() - w);
-            let e0 = s0 + w;
-            if w + usize::from(s0 > 0) + usize::from(e0 < body.len()) <= room {
-                (start, end) = (s0, e0);
-                break;
-            }
-        }
-        if start > 0 {
-            rows.push((format!("… {start} more"), Face::Dim));
-        }
-        rows.extend(body[start..end].iter().cloned());
-        if end < body.len() {
-            rows.push((format!("… {} more", body.len() - end), Face::Dim));
-        }
-        rows.extend(onto);
-        rows
+        top_h.max(1) as isize
     }
 
     /// Free vertical scroll by DELTA display rows (down when DOWN).
@@ -886,7 +832,7 @@ impl App {
             ed.top = top;
             ed.refine
         };
-        self.set_msg(if refine {
+        self.set_echo(if refine {
             "Line-wise: a/b/d choose this line (n/p next line, * whole conflict)"
         } else {
             "Whole conflict: a/b/d choose the block (* for line-wise)"
@@ -920,13 +866,13 @@ impl App {
                 }
             }
         };
-        self.set_msg(&msg);
+        self.set_echo(&msg);
     }
 
     fn resolve_set(&mut self, choice: Choice) {
         let Some(ed) = self.resolve.as_mut() else { return };
         if choice == Choice::Base && ed.file.regions[ed.cursor].base.is_none() {
-            self.set_msg("No base version (not a diff3 conflict)");
+            self.set_echo("No base version (not a diff3 conflict)");
             return;
         }
         // like ediff-copy-A/B-to-C and ediff-combine-diffs, point stays on
@@ -938,7 +884,7 @@ impl App {
         ed.modified = true;
         let n = ed.cursor + 1;
         let text = Self::choice_text(ed, choice);
-        self.set_msg(&format!("Difference {n}: {text}"));
+        self.set_echo(&format!("Difference {n}: {text}"));
     }
 
     /// How a decision is shown, with the names of the sides.
@@ -1101,27 +1047,7 @@ impl App {
         let (top_h, c_h) = Self::resolve_split(body);
         let total = rows.len();
         let top = ed.top.min(total.saturating_sub(1));
-        let preface = Self::resolve_preface(ed, top_h);
-        let view_h = top_h.saturating_sub(preface.len());
-        let mut visible: Vec<Row> = Vec::new();
-        for (text, face) in &preface {
-            // the type word (pick, join, onto ...) in its sequence face
-            let mut row = Row::new(Style::default());
-            if *face == Face::SectionHeading {
-                row.push(format!("  {text}"), t.style(*face));
-            } else {
-                let (word, rest) = text.split_once(' ').unwrap_or((text.as_str(), ""));
-                if word == "…" {
-                    row.push(format!("  {text}"), t.style(*face));
-                } else {
-                    row.push("  ", Style::default());
-                    row.push(word.to_string(), t.style(*face));
-                    row.push(format!(" {rest}"), t.style(Face::Default));
-                }
-            }
-            visible.push(row);
-        }
-        visible.extend(rows.into_iter().skip(top).take(view_h));
+        let mut visible: Vec<Row> = rows.into_iter().skip(top).take(top_h).collect();
         if c_h > 0 {
             while visible.len() < top_h {
                 visible.push(Row::text(String::new(), Style::default()));

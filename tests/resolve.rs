@@ -100,6 +100,50 @@ fn choose_a_b_both_and_save() {
     assert!(g.unmerged_files().is_empty(), "file should be staged/resolved: {}", app.message());
 }
 
+/// A rebase conflict stopped at a commit with a long subject: the side
+/// names then hold the whole subject, like branch names in real repos.
+fn long_subject_conflict_repo() -> (TempDir, Git) {
+    let (td, g) = scratch_repo();
+    git(&g, &["config", "user.name", "t"]);
+    git(&g, &["config", "user.email", "t@t"]);
+    git(&g, &["config", "merge.conflictStyle", "merge"]);
+    write(&g, "f.txt", "top\nbase line\nmid\nbottom\n");
+    git(&g, &["add", "."]);
+    git(&g, &["commit", "-q", "-m", "base"]);
+    git(&g, &["checkout", "-q", "-b", "topic"]);
+    let subject = format!("FLV first audio PTS before I frame: {}", "x".repeat(240));
+    write(&g, "f.txt", "top\nTOPIC line\nmid\nbottom\n");
+    git(&g, &["commit", "-q", "-am", &subject]);
+    git(&g, &["checkout", "-q", "master"]);
+    write(&g, "f.txt", "top\nMASTER line\nmid\nbottom\n");
+    git(&g, &["commit", "-q", "-am", "master"]);
+    git(&g, &["checkout", "-q", "topic"]);
+    let _ = g.git_string(&["rebase", "master"]);
+    (td, g)
+}
+
+#[test]
+fn long_side_names_do_not_disable_the_resolve_keys() {
+    let (_td, g) = long_subject_conflict_repo();
+    let mut app = App::new(g);
+    open(&mut app);
+    let names = app.resolve_side_names_shown().unwrap();
+    assert!(names.0.chars().count() > 200 || names.1.chars().count() > 200, "{names:?}");
+    press(&mut app, &["a"]);
+    assert_eq!(app.resolve_choices().unwrap(), [Choice::A]);
+    assert!(app.message().contains("A:"), "{}", app.message());
+    assert!(app.text_view().is_none(), "a opened a text view: {:?}", app.text_view());
+    // the keymap must still be in front: b is the next decision
+    press(&mut app, &["b"]);
+    assert_eq!(app.resolve_choices().unwrap(), [Choice::B]);
+    assert!(app.message().contains("B:"), "{}", app.message());
+    assert!(app.text_view().is_none(), "b opened a text view: {:?}", app.text_view());
+    // line-wise decisions use the same long side names
+    press(&mut app, &["*", "a"]);
+    assert!(app.text_view().is_none(), "refine opened a text view: {:?}", app.text_view());
+    assert_eq!(app.mode(), &BufferMode::Resolve);
+}
+
 #[test]
 fn multiple_conflicts_and_movement() {
     let (_td, g) = two_conflict_repo();
@@ -517,7 +561,7 @@ fn finish_hints_the_operation_specific_continue_key() {
     assert!(!app.message().contains("r r"), "{}", app.message());
 }
 
-// ---- C-x 0 N: select page A, B or C; C is an editable merge result ----
+// ---- C-x C-o N: select page A, B or C; C is an editable merge result ----
 
 /// The rows of the view as plain text.
 fn view_texts(app: &App) -> Vec<String> {
@@ -525,21 +569,26 @@ fn view_texts(app: &App) -> Vec<String> {
 }
 
 #[test]
-fn c_x_0_selects_the_page() {
+fn c_x_c_o_selects_the_page() {
     let (_td, g) = conflict_repo();
     let mut app = App::new(g);
     open(&mut app);
     assert_eq!(app.resolve_page(), None);
-    press(&mut app, &["C-x", "0", "2"]);
+    press(&mut app, &["C-x", "C-o", "2"]);
     assert_eq!(app.resolve_page(), Some("B"));
-    press(&mut app, &["C-x", "0", "3"]);
+    press(&mut app, &["C-x", "C-o", "3"]);
     assert_eq!(app.resolve_page(), Some("C"));
-    press(&mut app, &["C-x", "0", "1"]);
+    press(&mut app, &["C-x", "C-o", "1"]);
     assert_eq!(app.resolve_page(), Some("A"));
-    // anything else after C-x 0 is refused and keeps the page
-    press(&mut app, &["C-x", "0", "9"]);
+    // anything else after C-x C-o is refused and keeps the page
+    press(&mut app, &["C-x", "C-o", "9"]);
     assert!(app.message().contains("is undefined"), "{}", app.message());
     assert_eq!(app.resolve_page(), Some("A"));
+    // neither old prefix selects a page any more
+    press(&mut app, &["C-x", "0", "2"]);
+    assert_eq!(app.resolve_page(), Some("A"), "{}", app.message());
+    press(&mut app, &["C-x", "o", "2"]);
+    assert_eq!(app.resolve_page(), Some("A"), "{}", app.message());
     assert_eq!(app.mode(), &BufferMode::Resolve);
     // the selected page is shown in the titles
     let view = view_texts(&app);
@@ -556,16 +605,16 @@ fn page_a_and_b_copy_their_own_lines() {
     open(&mut app);
     // rebase: A (left) = topic, B (right) = master. Rows: 0 top, 1 header,
     // 2 titles, 3 the pair, 4 blank, 5 mid, 6 bottom.
-    press(&mut app, &["C-x", "0", "1"]);
+    press(&mut app, &["C-x", "C-o", "1"]);
     assert_eq!(app.resolve_page_cursor(), Some(1));
     press(&mut app, &["C-n", "C-n", "M-w"]);
     assert_eq!(app.resolve_page_cursor(), Some(3));
     assert_eq!(app.resolve_kill().as_deref(), Some("TOPIC line\n"));
     // page B at the same row copies the other side
-    press(&mut app, &["C-x", "0", "2", "w"]);
+    press(&mut app, &["C-x", "C-o", "2", "w"]);
     assert_eq!(app.resolve_kill().as_deref(), Some("MASTER line\n"));
     // a marked region copies the text rows of the page (header and titles have none)
-    press(&mut app, &["C-x", "0", "1", "C-p", "C-p", "C-p", "C-SPC", "C-n", "C-n", "C-n", "C-n", "M-w"]);
+    press(&mut app, &["C-x", "C-o", "1", "C-p", "C-p", "C-p", "C-SPC", "C-n", "C-n", "C-n", "C-n", "M-w"]);
     assert_eq!(app.resolve_page_cursor(), Some(4));
     assert_eq!(app.resolve_kill().as_deref(), Some("top\nTOPIC line\n"));
     // the cursor on a conflict header has nothing to copy
@@ -580,7 +629,7 @@ fn page_c_edits_and_takes_the_copied_lines() {
     let (_td, g) = conflict_repo();
     let mut app = App::new(g.clone());
     open(&mut app);
-    press(&mut app, &["C-x", "0", "1", "C-n", "C-n", "M-w", "C-x", "0", "3"]);
+    press(&mut app, &["C-x", "C-o", "1", "C-n", "C-n", "M-w", "C-x", "C-o", "3"]);
     assert_eq!(app.resolve_page(), Some("C"));
     // C starts as the merge result (markers of the undecided conflict),
     // the point on the first line of the current conflict
@@ -619,7 +668,7 @@ fn leftover_markers_in_c_are_not_staged() {
     let (_td, g) = conflict_repo();
     let mut app = App::new(g.clone());
     open(&mut app);
-    press(&mut app, &["C-x", "0", "3", "C-p", "z", "C-c", "C-c"]);
+    press(&mut app, &["C-x", "C-o", "3", "C-p", "z", "C-c", "C-c"]);
     let text = read(&g, "f.txt");
     assert!(text.starts_with("ztop\n<<<<<<<"), "{text}");
     assert!(app.message().contains("still unresolved"), "{}", app.message());
@@ -632,16 +681,16 @@ fn decisions_ask_before_dropping_hand_edits() {
     let mut app = App::new(g);
     open(&mut app);
     // C opened but not edited: a decision just rebuilds it
-    press(&mut app, &["C-x", "0", "3", "C-x", "0", "1", "a"]);
+    press(&mut app, &["C-x", "C-o", "3", "C-x", "C-o", "1", "a"]);
     assert_eq!(app.resolve_choices().unwrap(), [Choice::A]);
-    press(&mut app, &["C-x", "0", "3"]);
+    press(&mut app, &["C-x", "C-o", "3"]);
     assert!(!app.resolve_c_text().unwrap().contains("<<<<<<<"));
 
     // hand edits are only dropped after a yes
     press(&mut app, &["x"]);
     let edited = app.resolve_c_text().unwrap();
     assert!(edited.contains('x'), "{edited}");
-    press(&mut app, &["C-x", "0", "1"]);
+    press(&mut app, &["C-x", "C-o", "1"]);
     app.script_answers(&["no"]);
     press(&mut app, &["b"]);
     assert_eq!(app.resolve_choices().unwrap(), [Choice::A]);
@@ -658,7 +707,7 @@ fn cancelling_asks_about_hand_edits() {
     let mut app = App::new(g.clone());
     open(&mut app);
     let before = read(&g, "f.txt");
-    press(&mut app, &["C-x", "0", "3", "x"]);
+    press(&mut app, &["C-x", "C-o", "3", "x"]);
     app.script_answers(&["n"]);
     press(&mut app, &["C-c", "C-k"]);
     assert_eq!(app.mode(), &BufferMode::Resolve);
@@ -668,90 +717,23 @@ fn cancelling_asks_about_hand_edits() {
     assert_eq!(read(&g, "f.txt"), before);
 }
 
-// ---- the rebase sequence (pick / join / onto) stays in view ----
+// ---- the resolution view shows only the A / B / C pages ----
 
-/// topic with 5 commits rebased onto master; the 3rd conflicts.
-fn long_rebase() -> (TempDir, Git) {
-    let (td, g) = scratch_repo();
-    git(&g, &["config", "user.name", "t"]);
-    git(&g, &["config", "user.email", "t@t"]);
-    git(&g, &["config", "merge.conflictStyle", "merge"]);
-    write(&g, "f.txt", "base\n");
-    git(&g, &["add", "."]);
-    git(&g, &["commit", "-q", "-m", "base"]);
-    git(&g, &["checkout", "-q", "-b", "topic"]);
-    for i in 1..=5 {
-        if i == 3 {
-            write(&g, "f.txt", "topic\n");
-            git(&g, &["commit", "-q", "-am", "t3"]);
-        } else {
-            write(&g, &format!("t{i}.txt"), "x\n");
-            git(&g, &["add", "."]);
-            git(&g, &["commit", "-q", "-m", &format!("t{i}")]);
-        }
+#[test]
+fn the_resolve_view_shows_only_the_three_pages() {
+    let (_td, g) = conflict_repo();
+    let mut app = App::new(g);
+    open(&mut app);
+    // the rebase sequence belongs to the status buffer, at any height
+    for body in [3usize, 12, 24, 40, 100] {
+        let view: Vec<String> = app.resolve_view(body, 100).into_iter().map(|(t, _)| t).collect();
+        assert!(!view.iter().any(|l| l.contains("Rebasing")), "body {body}: {view:?}");
+        assert!(!view.iter().any(|l| l.trim_start().starts_with("pick ")), "body {body}: {view:?}");
+        assert!(!view.iter().any(|l| l.trim_start().starts_with("join ")), "body {body}: {view:?}");
+        assert!(!view.iter().any(|l| l.trim_start().starts_with("onto ")), "body {body}: {view:?}");
     }
-    git(&g, &["checkout", "-q", "master"]);
-    write(&g, "f.txt", "master\n");
-    git(&g, &["commit", "-q", "-am", "m"]);
-    git(&g, &["checkout", "-q", "topic"]);
-    let _ = g.git_string(&["rebase", "master"]);
-    assert!(g.rebase_in_progress());
-    (td, g)
-}
-
-#[test]
-fn the_rebase_sequence_is_shown_above_the_columns() {
-    let (_td, g) = conflict_repo();
-    let mut app = App::new(g);
-    open(&mut app);
-    let view = app.resolve_view(40, 100);
-    let texts: Vec<&str> = view.iter().map(|(t, _)| t.as_str()).collect();
-    // the status buffer's section: title, the stopped commit, onto
-    assert_eq!(texts[0].trim(), "Rebasing topic onto master", "{texts:?}");
-    assert!(texts[1].trim_start().starts_with("join ") && texts[1].ends_with(" topic"), "{texts:?}");
-    assert!(texts[2].trim_start().starts_with("onto ") && texts[2].ends_with(" master"), "{texts:?}");
-    // the type words carry their sequence faces
-    let theme = Theme::default();
-    let face_of = |row: usize, word: &str| {
-        view[row].1.iter().find(|(s, _)| s == word).map(|(_, st)| *st)
-    };
-    assert_eq!(face_of(1, "join"), Some(theme.style(Face::SequencePart)));
-    // the conflict is on the first commit: HEAD is still the onto commit
-    assert_eq!(face_of(2, "onto"), Some(theme.style(Face::SequenceHead)));
-    // the file follows, with its conflict
-    assert!(texts.iter().any(|l| l.contains("MASTER line") && l.contains("│")), "{texts:?}");
-}
-
-#[test]
-fn a_long_sequence_is_cut_around_the_current_step() {
-    let (_td, g) = long_rebase();
-    let mut app = App::new(g);
-    open(&mut app);
-    // a small window: half of the A/B part is left for the sequence
-    let view: Vec<String> = app.resolve_view(24, 100).into_iter().map(|(t, _)| t).collect();
-    let head: Vec<&str> = view.iter().take(6).map(|l| l.trim()).collect();
-    assert_eq!(head[0], "Rebasing topic onto master", "{head:?}");
-    assert!(head.iter().any(|l| l.starts_with("join ") && l.ends_with(" t3")), "{head:?}");
-    assert!(head.iter().any(|l| l.starts_with("onto ") && l.ends_with(" m")), "{head:?}");
-    assert!(head.iter().any(|l| l.starts_with("… ") && l.ends_with(" more")), "{head:?}");
-    assert!(head.iter().any(|l| l.starts_with("pick ")), "{head:?}");
-    // a tall window shows every step: 2 picks, the conflict, 2 done, onto
-    let all: Vec<String> = app.resolve_view(100, 100).into_iter().map(|(t, _)| t).collect();
-    let words: Vec<&str> = all.iter().take(8).map(|l| l.trim().split(' ').next().unwrap_or("")).collect();
-    assert_eq!(&words[1..], ["pick", "pick", "join", "done", "done", "onto", "▌"], "{all:?}");
-}
-
-#[test]
-fn no_sequence_without_a_rebase() {
-    let (_td, g) = conflict_repo();
-    let mut app = App::new(g.clone());
-    open(&mut app);
-    // the sequence is read when the view opens: a merge has none
-    git(&g, &["rebase", "--abort"]);
-    git(&g, &["checkout", "-q", "master"]);
-    let _ = g.git_string(&["merge", "topic"]);
-    let mut merge = App::new(g);
-    open(&mut merge);
-    let first = merge.resolve_view(40, 100).into_iter().next().unwrap().0;
-    assert!(!first.contains("Rebasing") && !first.contains("onto"), "{first}");
+    // the A/B columns and the C window are still rendered
+    let view: Vec<String> = app.resolve_view(40, 100).into_iter().map(|(t, _)| t).collect();
+    assert!(view.iter().any(|l| l.contains('│')), "{view:?}");
+    assert!(view.iter().any(|l| l.contains("C: merge result")), "{view:?}");
 }
