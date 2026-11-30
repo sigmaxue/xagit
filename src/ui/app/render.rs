@@ -9,7 +9,7 @@ use crate::ui::commit_msg::Message;
 /// The visible line split around the character at point: (before, at,
 /// after).  AT is a space when the point is at the end of the line.
 /// None when the point is past the part that fits in ROOM columns.
-fn point_parts(line: &str, col: usize, room: usize) -> Option<(String, String, String)> {
+pub(super) fn point_parts(line: &str, col: usize, room: usize) -> Option<(String, String, String)> {
     let shown = crate::ui::width::truncate(line, room);
     if col > shown.chars().count() {
         return None;

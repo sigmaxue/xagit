@@ -516,3 +516,154 @@ fn finish_hints_the_operation_specific_continue_key() {
     assert!(app.message().contains("m m to commit"), "{}", app.message());
     assert!(!app.message().contains("r r"), "{}", app.message());
 }
+
+// ---- C-x 0 N: select page A, B or C; C is an editable merge result ----
+
+/// The rows of the view as plain text.
+fn view_texts(app: &App) -> Vec<String> {
+    app.resolve_view(40, 80).into_iter().map(|(t, _)| t).collect()
+}
+
+#[test]
+fn c_x_0_selects_the_page() {
+    let (_td, g) = conflict_repo();
+    let mut app = App::new(g);
+    open(&mut app);
+    assert_eq!(app.resolve_page(), None);
+    press(&mut app, &["C-x", "0", "2"]);
+    assert_eq!(app.resolve_page(), Some("B"));
+    press(&mut app, &["C-x", "0", "3"]);
+    assert_eq!(app.resolve_page(), Some("C"));
+    press(&mut app, &["C-x", "0", "1"]);
+    assert_eq!(app.resolve_page(), Some("A"));
+    // anything else after C-x 0 is refused and keeps the page
+    press(&mut app, &["C-x", "0", "9"]);
+    assert!(app.message().contains("is undefined"), "{}", app.message());
+    assert_eq!(app.resolve_page(), Some("A"));
+    assert_eq!(app.mode(), &BufferMode::Resolve);
+    // the selected page is shown in the titles
+    let view = view_texts(&app);
+    assert!(view.iter().any(|l| l.contains("A*: ")), "{view:?}");
+    // the other C-x keys still work after a page was selected
+    press(&mut app, &["C-x", "C-g"]);
+    assert_eq!(app.mode(), &BufferMode::Resolve);
+}
+
+#[test]
+fn page_a_and_b_copy_their_own_lines() {
+    let (_td, g) = conflict_repo();
+    let mut app = App::new(g);
+    open(&mut app);
+    // rebase: A (left) = topic, B (right) = master. Rows: 0 top, 1 header,
+    // 2 titles, 3 the pair, 4 blank, 5 mid, 6 bottom.
+    press(&mut app, &["C-x", "0", "1"]);
+    assert_eq!(app.resolve_page_cursor(), Some(1));
+    press(&mut app, &["C-n", "C-n", "M-w"]);
+    assert_eq!(app.resolve_page_cursor(), Some(3));
+    assert_eq!(app.resolve_kill().as_deref(), Some("TOPIC line\n"));
+    // page B at the same row copies the other side
+    press(&mut app, &["C-x", "0", "2", "w"]);
+    assert_eq!(app.resolve_kill().as_deref(), Some("MASTER line\n"));
+    // a marked region copies the text rows of the page (header and titles have none)
+    press(&mut app, &["C-x", "0", "1", "C-p", "C-p", "C-p", "C-SPC", "C-n", "C-n", "C-n", "C-n", "M-w"]);
+    assert_eq!(app.resolve_page_cursor(), Some(4));
+    assert_eq!(app.resolve_kill().as_deref(), Some("top\nTOPIC line\n"));
+    // the cursor on a conflict header has nothing to copy
+    press(&mut app, &["C-p", "C-p", "C-p", "M-w"]);
+    assert!(app.message().starts_with("Nothing to copy"), "{}", app.message());
+    // the files and the decisions are untouched
+    assert_eq!(app.resolve_choices().unwrap(), [Choice::Undecided]);
+}
+
+#[test]
+fn page_c_edits_and_takes_the_copied_lines() {
+    let (_td, g) = conflict_repo();
+    let mut app = App::new(g.clone());
+    open(&mut app);
+    press(&mut app, &["C-x", "0", "1", "C-n", "C-n", "M-w", "C-x", "0", "3"]);
+    assert_eq!(app.resolve_page(), Some("C"));
+    // C starts as the merge result (markers of the undecided conflict),
+    // the point on the first line of the current conflict
+    let text = app.resolve_c_text().unwrap();
+    assert!(text.starts_with("top\n<<<<<<<"), "{text}");
+    assert_eq!(app.resolve_c_point(), Some((1, 0)));
+
+    // remove the 5 conflict lines (markers and both sides), yank topic's line
+    press(&mut app, &["C-k", "C-k", "C-k", "C-k", "C-k"]);
+    assert_eq!(app.resolve_c_text().unwrap(), "top\nmid\nbottom");
+    press(&mut app, &["C-y"]);
+    assert_eq!(app.resolve_c_text().unwrap(), "top\nTOPIC line\nmid\nbottom");
+    assert_eq!(app.resolve_c_point(), Some((2, 0)));
+    // typing is typing: q and ? are text on page C
+    press(&mut app, &["x", "q", "?", "RET"]);
+    assert_eq!(app.resolve_c_text().unwrap(), "top\nTOPIC line\nxq?\nmid\nbottom");
+    // one undo takes back the whole typed run, the next one the newline
+    press(&mut app, &["C-/", "C-/"]);
+    assert_eq!(app.resolve_c_text().unwrap(), "top\nTOPIC line\nmid\nbottom");
+    assert_eq!(app.mode(), &BufferMode::Resolve);
+
+    // the view shows the buffer, edited
+    let view = view_texts(&app);
+    assert!(view.iter().any(|l| l.contains("C*: merge result") && l.contains("[edited]")), "{view:?}");
+    assert!(view.iter().any(|l| l.contains("TOPIC line") && !l.contains("MASTER")), "{view:?}");
+
+    // C-c C-c writes the edited C and stages the file
+    press(&mut app, &["C-c", "C-c"]);
+    assert_eq!(read(&g, "f.txt"), "top\nTOPIC line\nmid\nbottom\n");
+    assert!(app.message().starts_with("Resolved and staged f.txt"), "{}", app.message());
+    assert!(g.unmerged_files().is_empty());
+}
+
+#[test]
+fn leftover_markers_in_c_are_not_staged() {
+    let (_td, g) = conflict_repo();
+    let mut app = App::new(g.clone());
+    open(&mut app);
+    press(&mut app, &["C-x", "0", "3", "C-p", "z", "C-c", "C-c"]);
+    let text = read(&g, "f.txt");
+    assert!(text.starts_with("ztop\n<<<<<<<"), "{text}");
+    assert!(app.message().contains("still unresolved"), "{}", app.message());
+    assert!(!g.unmerged_files().is_empty());
+}
+
+#[test]
+fn decisions_ask_before_dropping_hand_edits() {
+    let (_td, g) = conflict_repo();
+    let mut app = App::new(g);
+    open(&mut app);
+    // C opened but not edited: a decision just rebuilds it
+    press(&mut app, &["C-x", "0", "3", "C-x", "0", "1", "a"]);
+    assert_eq!(app.resolve_choices().unwrap(), [Choice::A]);
+    press(&mut app, &["C-x", "0", "3"]);
+    assert!(!app.resolve_c_text().unwrap().contains("<<<<<<<"));
+
+    // hand edits are only dropped after a yes
+    press(&mut app, &["x"]);
+    let edited = app.resolve_c_text().unwrap();
+    assert!(edited.contains('x'), "{edited}");
+    press(&mut app, &["C-x", "0", "1"]);
+    app.script_answers(&["no"]);
+    press(&mut app, &["b"]);
+    assert_eq!(app.resolve_choices().unwrap(), [Choice::A]);
+    assert_eq!(app.resolve_c_text().unwrap(), edited);
+    app.script_answers(&["yes"]);
+    press(&mut app, &["b"]);
+    assert_eq!(app.resolve_choices().unwrap(), [Choice::B]);
+    assert_eq!(app.resolve_c_text(), None);
+}
+
+#[test]
+fn cancelling_asks_about_hand_edits() {
+    let (_td, g) = conflict_repo();
+    let mut app = App::new(g.clone());
+    open(&mut app);
+    let before = read(&g, "f.txt");
+    press(&mut app, &["C-x", "0", "3", "x"]);
+    app.script_answers(&["n"]);
+    press(&mut app, &["C-c", "C-k"]);
+    assert_eq!(app.mode(), &BufferMode::Resolve);
+    app.script_answers(&["y"]);
+    press(&mut app, &["C-c", "C-k"]);
+    assert_ne!(app.mode(), &BufferMode::Resolve);
+    assert_eq!(read(&g, "f.txt"), before);
+}

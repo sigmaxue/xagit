@@ -7,9 +7,34 @@
 //! refine), with n/p moving between lines.  SPC/DEL and arrows scroll the
 //! page, C-c C-c writes the file back and stages it, C-c C-k cancels
 //! without touching the file.
+//!
+//! C-x 0 1/2/3 select a page — A, B or C (the merge result).  A and B get
+//! a line cursor to copy lines from (C-SPC mark, M-w copy); C becomes an
+//! editable text buffer (typing, C-y yanks the copied lines) whose text is
+//! what C-c C-c writes.
 
 use super::*;
+use crate::ui::commit_msg::Message;
 use crate::ui::resolve::{Choice, ResolveFile};
+
+/// The page selected with C-x 0 N: A and B are the two versions, C the
+/// merge result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolvePage {
+    A,
+    B,
+    C,
+}
+
+impl ResolvePage {
+    pub fn name(self) -> &'static str {
+        match self {
+            ResolvePage::A => "A",
+            ResolvePage::B => "B",
+            ResolvePage::C => "C",
+        }
+    }
+}
 
 /// The state of the conflict resolution view.
 #[derive(Debug, Clone)]
@@ -31,6 +56,76 @@ pub struct ResolveEdit {
     /// (lower, the side being merged / picked / rebased)
     pub a_name: String,
     pub b_name: String,
+    /// the page selected with C-x 0 N (None: the plain overview)
+    pub page: Option<ResolvePage>,
+    /// C-x 0 was typed: the next key is the page number
+    pub cx0: bool,
+    /// the display row of the line cursor on page A / B
+    pub pcur: usize,
+    /// the display row where C-SPC set the mark on page A / B
+    pub mark: Option<usize>,
+    /// the editable merge result (C), made when C is first selected
+    pub c: Option<Message>,
+    /// the lines of C as they were made: C is "edited" when they differ
+    pub c_base: Vec<String>,
+    /// the lines copied with M-w, yanked into C with C-y
+    pub kill: String,
+}
+
+impl ResolveEdit {
+    /// Whether C was changed by hand.
+    pub fn c_edited(&self) -> bool {
+        self.c.as_ref().is_some_and(|m| m.lines != self.c_base)
+    }
+
+    /// Make the editable C from the current decisions, with the point on
+    /// the current conflict.  Does nothing when C exists.
+    fn c_open(&mut self) {
+        if self.c.is_some() {
+            return;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        let mut row = None;
+        for (text, conflict, empty) in self.file.result_lines() {
+            if row.is_none() && conflict == Some(self.cursor) {
+                row = Some(lines.len());
+            }
+            if !empty {
+                lines.push(text);
+            }
+        }
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        let mut m = Message::new("", '\0');
+        m.row = row.unwrap_or(0).min(lines.len() - 1);
+        m.col = 0;
+        self.c_base = lines.clone();
+        m.lines = lines;
+        self.c = Some(m);
+    }
+
+    /// The bytes C-c C-c writes: the hand-edited C, else the decisions.
+    fn bytes(&self) -> Vec<u8> {
+        let Some(m) = self.c.as_ref().filter(|_| self.c_edited()) else { return self.file.resolved() };
+        let eol = if self.file.original.windows(2).any(|w| w == b"\r\n") { "\r\n" } else { "\n" };
+        let mut text = m.lines.join(eol);
+        let ends_nl = self.file.original.last().is_none_or(|&b| b == b'\n');
+        if ends_nl && !text.is_empty() {
+            text.push_str(eol);
+        }
+        text.into_bytes()
+    }
+
+    /// The text of display row DI on the page PAGE (A or B), if it has any.
+    fn page_text(&self, di: usize, page: ResolvePage) -> Option<String> {
+        use crate::ui::resolve::ViewLine;
+        match self.file.view().into_iter().nth(di)? {
+            ViewLine::Context(s) => Some(s),
+            ViewLine::Pair(_, a, b, _) => if page == ResolvePage::A { a } else { b },
+            _ => None,
+        }
+    }
 }
 
 const HELP: &str = "\
@@ -53,13 +148,24 @@ current difference is highlighted, undecided ones still show their markers.
 
 SPC/DEL  page down / up (also C-v / M-v, PgDn / PgUp)
 up/down  scroll one line
+
+Pages (C-x 0 N): C-x 0 1 selects page A, C-x 0 2 page B, C-x 0 3 page C.
+On page A / B a line cursor appears: C-n/C-p (up/down, PgDn/PgUp) move it,
+C-SPC sets the mark, M-w (or w) copies the marked lines (else the line at
+the cursor) of that page; n/p, a/b/+/r keep working.  Page C is the merge
+result as an editable buffer, opened with the point on the current
+difference: type, RET, DEL, C-d, C-k, C-a/C-e/C-b/C-f, C-n/C-p, C-/ undo,
+C-y yanks the copied lines.  Whatever C holds is what C-c C-c saves (the
+mode line shows the page).  a/b/+/r/B/! after hand edits ask before they
+discard them.
 q        quit: \"Conflict resolution finished; save FILE?\" (yes saves and,
          when no conflict markers remain, stages the file)
 C-c C-c  save without asking; C-c C-k cancel without saving
-?        show this help
+(on page C, q is typed too: leave with C-c C-c / C-c C-k, or C-x 0 1/2)
+?        show this help (C-h on page C, where ? is typed)
 
 Not supported in this single view: ## / #h / #f (skip regions),
-| (toggle split), $$ (show only conflicts), window and buffer commands.
+| (toggle split), $$ (show only conflicts), other window and buffer commands.
 Files without text conflict markers need E t (git mergetool).";
 
 impl App {
@@ -110,6 +216,13 @@ impl App {
             modified: false,
             a_name,
             b_name,
+            page: None,
+            cx0: false,
+            pcur: 0,
+            mark: None,
+            c: None,
+            c_base: Vec::new(),
+            kill: String::new(),
         });
         self.setup_buffer(BufferMode::Resolve, Vec::new());
         self.set_msg("Type ? for help (n/p move, a/b/+ choose, * for line-wise, q to finish)");
@@ -221,6 +334,31 @@ impl App {
             .collect()
     }
 
+    /// The page selected with C-x 0 N (tests).
+    pub fn resolve_page(&self) -> Option<&'static str> {
+        self.resolve.as_ref().and_then(|e| e.page).map(ResolvePage::name)
+    }
+
+    /// The text of C, the editable merge result, once it was opened (tests).
+    pub fn resolve_c_text(&self) -> Option<String> {
+        self.resolve.as_ref().and_then(|e| e.c.as_ref()).map(|m| m.lines.join("\n"))
+    }
+
+    /// The point (row, col) in C (tests).
+    pub fn resolve_c_point(&self) -> Option<(usize, usize)> {
+        self.resolve.as_ref().and_then(|e| e.c.as_ref()).map(|m| (m.row, m.col))
+    }
+
+    /// The line cursor on page A / B (tests).
+    pub fn resolve_page_cursor(&self) -> Option<usize> {
+        self.resolve.as_ref().map(|e| e.pcur)
+    }
+
+    /// The text copied with M-w (tests).
+    pub fn resolve_kill(&self) -> Option<String> {
+        self.resolve.as_ref().map(|e| e.kill.clone())
+    }
+
     /// The view's current scroll position (tests).
     pub fn resolve_top(&self) -> Option<usize> {
         self.resolve.as_ref().map(|e| e.top)
@@ -239,13 +377,17 @@ impl App {
     /// "<<<<<<< " any more.
     fn resolve_finish(&mut self) -> Result<()> {
         let Some(ed) = self.resolve_close() else { return Ok(()) };
-        let bytes = ed.file.resolved();
+        let bytes = ed.bytes();
         let path = ed.file.path.clone();
         let abs = self.git.toplevel.join(&path);
         std::fs::write(&abs, &bytes).map_err(|e| anyhow::anyhow!("Cannot write {path}: {e}"))?;
         let markers = bytes.split(|&b| b == b'\n').any(|l| l.starts_with(b"<<<<<<< "));
         if markers {
-            let remaining: usize = ed.file.regions.iter().map(|r| r.unresolved_units()).sum();
+            let remaining: usize = if ed.c_edited() {
+                bytes.split(|&b| b == b'\n').filter(|l| l.starts_with(b"<<<<<<< ")).count()
+            } else {
+                ed.file.regions.iter().map(|r| r.unresolved_units()).sum()
+            };
             self.set_msg(&format!("Wrote {path}: {remaining} line(s)/conflict(s) still unresolved"));
         } else {
             self.git.stage(&path)?;
@@ -313,6 +455,10 @@ impl App {
         ed.row = 0;
         ed.top = Self::resolve_conflict_row(ed, ed.cursor);
         ed.modified = false;
+        ed.c = None;
+        ed.c_base.clear();
+        ed.mark = None;
+        ed.pcur = ed.top;
         self.set_msg(&format!("{n} difference(s) recomputed"));
         Ok(())
     }
@@ -329,10 +475,11 @@ impl App {
         }
         ed.cursor = n as usize - 1;
         ed.top = Self::resolve_conflict_row(ed, ed.cursor);
+        ed.pcur = ed.top;
     }
 
     fn resolve_cancel(&mut self) -> Result<()> {
-        let modified = self.resolve.as_ref().is_some_and(|e| e.modified);
+        let modified = self.resolve.as_ref().is_some_and(|e| e.modified || e.c_edited());
         if modified && !self.confirm_noabort("abort-resolve", "Discard conflict choices")? {
             return Ok(());
         }
@@ -347,7 +494,21 @@ impl App {
         if self.mode != BufferMode::Resolve || self.view_text.is_some() || self.resolve.is_none() {
             return Ok(false);
         }
-        if self.cx_prefix || (key.ctrl && key.code == "x") {
+        // C-x 0 N: select page A, B or C
+        if std::mem::take(&mut self.resolve.as_mut().unwrap().cx0) {
+            self.resolve_select_page(key);
+            return Ok(true);
+        }
+        if self.cx_prefix {
+            if !key.ctrl && key.code == "0" {
+                self.cx_prefix = false;
+                self.resolve.as_mut().unwrap().cx0 = true;
+                self.set_msg("C-x 0- (1: page A, 2: page B, 3: page C)");
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        if key.ctrl && key.code == "x" {
             return Ok(false);
         }
         if std::mem::take(&mut self.resolve.as_mut().unwrap().cc) {
@@ -358,10 +519,35 @@ impl App {
             }
             return Ok(true);
         }
+        if key.ctrl && key.code == "c" {
+            self.resolve.as_mut().unwrap().cc = true;
+            self.set_msg("C-c-");
+            return Ok(true);
+        }
+        let page = self.resolve.as_ref().unwrap().page;
+        if page == Some(ResolvePage::C) {
+            return self.resolve_c_key(key);
+        }
+        let ab = page.is_some();
+        // a decision replaces C: ask before dropping hand edits
+        if !key.ctrl && matches!(key.code.as_str(), "a" | "b" | "+" | "d" | "B" | "r" | "u" | "!") && !self.resolve_drop_c()? {
+            return Ok(true);
+        }
         match (key.ctrl, key.code.as_str()) {
-            (true, "c") => {
-                self.resolve.as_mut().unwrap().cc = true;
-                self.set_msg("C-c-");
+            // the line cursor of page A / B
+            (true, "n") | (false, "down") if ab => self.resolve_page_move(1),
+            (true, "p") | (false, "up") if ab => self.resolve_page_move(-1),
+            (false, "pgdn") | (true, "v") if ab => self.resolve_page_move(self.view_body_h()),
+            (false, "pgup") | (false, "M-v") if ab => self.resolve_page_move(-self.view_body_h()),
+            (true, " ") if ab => {
+                let ed = self.resolve.as_mut().unwrap();
+                ed.mark = Some(ed.pcur);
+                self.set_msg("Mark set");
+            }
+            (false, "M-w" | "w") if ab => self.resolve_page_copy(),
+            (true, "g") if ab && self.resolve.as_ref().unwrap().mark.is_some() => {
+                self.resolve.as_mut().unwrap().mark = None;
+                self.set_msg("Quit");
             }
             // movement between conflicts (scrolls the new block into view)
             (false, "n") | (true, "n") => self.resolve_move(1),
@@ -389,6 +575,148 @@ impl App {
             }
             (false, "q") => self.resolve_quit()?,
             _ => self.set_msg(&format!("{} is undefined", key.label())),
+        }
+        Ok(true)
+    }
+
+    /// The key after C-x 0: 1 / 2 / 3 select page A / B / C.
+    fn resolve_select_page(&mut self, key: &Key) {
+        let page = match (key.ctrl, key.code.as_str()) {
+            (false, "1") => ResolvePage::A,
+            (false, "2") => ResolvePage::B,
+            (false, "3") => ResolvePage::C,
+            (true, "g") => return self.set_msg("Quit"),
+            _ => return self.set_msg(&format!("C-x 0 {} is undefined (use 1, 2 or 3)", key.label())),
+        };
+        let Some(ed) = self.resolve.as_mut() else { return };
+        let first = ed.page.is_none();
+        ed.page = Some(page);
+        let msg = match page {
+            ResolvePage::C => {
+                ed.mark = None;
+                ed.c_open();
+                "Page C: edit the merge result (C-y yanks copied lines, C-c C-c saves, C-x 0 1/2 back)".to_string()
+            }
+            _ => {
+                if first {
+                    ed.pcur = Self::resolve_conflict_row(ed, ed.cursor);
+                }
+                format!(
+                    "Page {}: C-n/C-p move, C-SPC mark, M-w copy, C-x 0 3 edit C",
+                    page.name()
+                )
+            }
+        };
+        self.set_msg(&msg);
+    }
+
+    /// Before a decision rebuilds C: hand edits are only dropped after a
+    /// yes.  False when the user said no.
+    fn resolve_drop_c(&mut self) -> Result<bool> {
+        if self.resolve.as_ref().is_some_and(|e| e.c_edited())
+            && !self.yes_or_no_p("C has manual edits; discard them? ")?
+        {
+            self.set_msg("C kept");
+            return Ok(false);
+        }
+        if let Some(ed) = self.resolve.as_mut() {
+            ed.c = None;
+            ed.c_base.clear();
+        }
+        Ok(true)
+    }
+
+    /// C-n / C-p on page A / B: the line cursor moves by D display rows
+    /// and the page scrolls to keep it in view.
+    fn resolve_page_move(&mut self, d: isize) {
+        let h = self.view_body_h().max(1) as usize;
+        let Some(ed) = self.resolve.as_mut() else { return };
+        let total = Self::resolve_display_len(&ed.file);
+        ed.pcur = (ed.pcur as isize + d).clamp(0, (total as isize - 1).max(0)) as usize;
+        if ed.pcur < ed.top {
+            ed.top = ed.pcur;
+        } else if ed.pcur >= ed.top + h {
+            ed.top = ed.pcur + 1 - h;
+        }
+    }
+
+    /// M-w on page A / B: copy the marked lines (else the line at the
+    /// cursor) of that page; C-y yanks them into C.
+    fn resolve_page_copy(&mut self) {
+        let msg = {
+            let Some(ed) = self.resolve.as_mut() else { return };
+            let Some(page) = ed.page else { return };
+            let (lo, hi) = match ed.mark {
+                Some(m) => (m.min(ed.pcur), m.max(ed.pcur)),
+                None => (ed.pcur, ed.pcur),
+            };
+            let lines: Vec<String> = (lo..=hi).filter_map(|di| ed.page_text(di, page)).collect();
+            ed.mark = None;
+            if lines.is_empty() {
+                "Nothing to copy here (a conflict header or a blank row)".to_string()
+            } else {
+                let n = lines.len();
+                ed.kill = format!("{}\n", lines.join("\n"));
+                format!("Copied {n} line(s) from page {} (C-x 0 3, then C-y yanks into C)", page.name())
+            }
+        };
+        self.set_msg(&msg);
+    }
+
+    /// Number of rows of the C window (tests have no terminal: 24 rows).
+    fn resolve_c_height(&self) -> isize {
+        let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
+        let body = (h as usize).saturating_sub(3).max(1);
+        Self::resolve_split(body).1.max(1) as isize
+    }
+
+    /// A key on page C: the merge result is an ordinary text buffer.
+    fn resolve_c_key(&mut self, key: &Key) -> Result<bool> {
+        let h = self.resolve_c_height();
+        let mut msg: Option<String> = None;
+        let mut help = false;
+        let Some(ed) = self.resolve.as_mut() else { return Ok(false) };
+        ed.c_open();
+        let kill = ed.kill.clone();
+        let Some(m) = ed.c.as_mut() else { return Ok(false) };
+        match (key.ctrl, key.code.as_str()) {
+            (true, "n") | (false, "down") => m.move_line(1),
+            (true, "p") | (false, "up") => m.move_line(-1),
+            (false, "pgdn") | (true, "v") => m.move_line(h),
+            (false, "pgup") | (false, "M-v") => m.move_line(-h),
+            (true, "a") | (false, "home") => m.home(),
+            (true, "e") | (false, "end") => m.end(),
+            (true, "b") | (false, "left") => m.move_col(-1),
+            (true, "f") | (false, "right") => m.move_col(1),
+            (true, "d") => m.delete_forward(),
+            (true, "k") => m.kill_line(),
+            (true, "y") => {
+                if kill.is_empty() {
+                    msg = Some("Nothing copied yet (M-w on page A / B)".into());
+                } else {
+                    m.insert_text(&kill);
+                }
+            }
+            (true, "/" | "_") => {
+                msg = Some(if m.undo() { "Undo" } else { "No further undo information" }.into());
+            }
+            (true, "g") => msg = Some("Quit".into()),
+            (true, "h") => help = true,
+            (false, "enter") => m.newline(),
+            (false, "backspace" | "DEL") => {
+                m.delete_backward();
+            }
+            (false, "tab") => m.insert('\t'),
+            (false, c) if c.chars().count() == 1 => m.insert(c.chars().next().unwrap()),
+            _ => msg = Some(format!("{} is undefined", key.label())),
+        }
+        ed.modified |= ed.c_edited();
+        if help {
+            self.view_text = Some(("Resolve conflicts".into(), HELP.into()));
+            self.view_scroll = 0;
+        }
+        if let Some(msg) = msg {
+            self.set_msg(&msg);
         }
         Ok(true)
     }
@@ -450,6 +778,7 @@ impl App {
         ed.cursor = (ed.cursor as isize + d).clamp(0, n - 1).max(0) as usize;
         let row = Self::resolve_conflict_row(ed, ed.cursor);
         ed.top = row;
+        ed.pcur = row;
     }
 
     /// Move between side-by-side rows, crossing conflict boundaries.
@@ -482,6 +811,7 @@ impl App {
         let (cursor, line) = (ed.cursor, ed.row);
         let top = Self::resolve_line_row(ed, cursor, line);
         ed.top = top;
+        ed.pcur = top;
     }
 
     /// `*`: toggle Ediff's refine (one decision per side-by-side row).
@@ -596,9 +926,9 @@ impl App {
                 format!("{cut}…{}", " ".repeat(col.saturating_sub(cw + 1)))
             }
         };
-        let columns = |a: &str, b: &str, a_style: Style, b_style: Style, sep: String, base: Style| -> Row {
+        let columns = |lead: char, a: &str, b: &str, a_style: Style, b_style: Style, sep: String, base: Style| -> Row {
             let mut row = Row::new(base);
-            row.push("  ", base);
+            row.push(format!("{lead} "), t.style(Face::Gutter).over(base));
             row.push(fit(a), a_style);
             row.push(sep, t.style(Face::Gutter).over(base));
             row.push(fit(b), b_style);
@@ -606,15 +936,42 @@ impl App {
         };
         let mut rows: Vec<Row> = Vec::new();
         let mut pair_row = 0usize;
-        for vl in ed.file.view() {
+        // page A / B: the line cursor (point row) and the marked region
+        let focus = ed.page.filter(|p| *p != ResolvePage::C);
+        let (lo, hi) = match ed.mark {
+            Some(m) => (m.min(ed.pcur), m.max(ed.pcur)),
+            None => (ed.pcur, ed.pcur),
+        };
+        let on_row = |di: usize| -> Option<Style> {
+            focus?;
+            if di == ed.pcur {
+                Some(t.style(Face::CursorLine))
+            } else if ed.mark.is_some() && di >= lo && di <= hi {
+                Some(t.style(Face::Region))
+            } else {
+                None
+            }
+        };
+        // a style on the highlighted background of the focused page
+        let lit = |s: Style, hl: Option<Style>| -> Style {
+            match hl {
+                Some(b) => Style { bg: b.bg.or(s.bg), ..s.over(b) },
+                None => s,
+            }
+        };
+        for (di, vl) in ed.file.view().into_iter().enumerate() {
+            let hl = on_row(di);
+            let lead = if hl.is_some() && di == ed.pcur { t.glyphs.cursor } else { ' ' };
+            let (hl_a, hl_b) = (hl.filter(|_| focus == Some(ResolvePage::A)), hl.filter(|_| focus == Some(ResolvePage::B)));
             match vl {
                 ViewLine::Context(s) => {
                     // the same text in both columns; no diff highlight
                     rows.push(columns(
+                        lead,
                         &s,
                         &s,
-                        t.style(Face::Context),
-                        t.style(Face::Context),
+                        lit(t.style(Face::Context), hl_a),
+                        lit(t.style(Face::Context), hl_b),
                         " │ ".to_string(),
                         Style::default(),
                     ));
@@ -627,7 +984,7 @@ impl App {
                         let s = t.style(f).over(head_base);
                         Style { bg: head_base.bg.or(s.bg), ..s }
                     };
-                    let gutter = if current { t.glyphs.cursor } else { ' ' };
+                    let gutter = if current || lead != ' ' { t.glyphs.cursor } else { ' ' };
                     let mut head = Row::new(head_base);
                     head.push(format!("{gutter} "), on(Face::Gutter));
                     head.push(format!("Conflict {} ", i + 1), on(Face::Label));
@@ -645,9 +1002,11 @@ impl App {
                 }
                 ViewLine::Columns => {
                     let mut titles = Row::new(t.style(Face::SectionHeading));
-                    titles.push(format!("  {}", fit(&format!("A: {}", ed.a_name))), t.style(Face::SectionHeading));
+                    // the selected page is starred: "A*: topic"
+                    let star = |p: ResolvePage| if focus == Some(p) { "*" } else { "" };
+                    titles.push(format!("  {}", fit(&format!("A{}: {}", star(ResolvePage::A), ed.a_name))), t.style(Face::SectionHeading));
                     titles.push(" │ ", t.style(Face::Gutter));
-                    titles.push(fit(&format!("B: {}", ed.b_name)), t.style(Face::SectionHeading));
+                    titles.push(fit(&format!("B{}: {}", star(ResolvePage::B), ed.b_name)), t.style(Face::SectionHeading));
                     rows.push(titles);
                 }
                 ViewLine::Pair(idx, a, b, changed) => {
@@ -675,10 +1034,11 @@ impl App {
                     } else {
                         (" │ ".to_string(), Style::default(), t.style(a_face), t.style(b_face))
                     };
-                    rows.push(columns(a_text, b_text, a_style, b_style, sep, base));
+                    let (a_style, b_style) = (lit(a_style, hl_a), lit(b_style, hl_b));
+                    rows.push(columns(lead, a_text, b_text, a_style, b_style, sep, base));
                     pair_row += 1;
                 }
-                ViewLine::Blank => rows.push(Row::text(String::new(), Style::default())),
+                ViewLine::Blank => rows.push(Row::text(lead.to_string().trim().to_string(), t.style(Face::Gutter))),
             }
         }
         let (top_h, c_h) = Self::resolve_split(body);
@@ -691,10 +1051,43 @@ impl App {
             }
             // the C window: the merge result as it would be saved
             let mut title = Row::new(t.style(Face::HunkHeading));
-            title.push(format!("  C: merge result — {} ", ed.file.path), t.style(Face::HunkHeading));
-            let used = crate::ui::width::str_width(&format!("  C: merge result — {} ", ed.file.path));
+            let on_c = ed.page == Some(ResolvePage::C);
+            let label = format!(
+                "  C{}: merge result — {}{} ",
+                if on_c { "*" } else { "" },
+                ed.file.path,
+                if ed.c_edited() { " [edited]" } else { "" }
+            );
+            title.push(label.clone(), t.style(Face::HunkHeading));
+            let used = crate::ui::width::str_width(&label);
             title.push(t.glyphs.rule.to_string().repeat(w.saturating_sub(used).max(1)), t.style(Face::Gutter));
             visible.push(title);
+            // page C (or hand edits) show the editable buffer with its point
+            if let Some(m) = ed.c.as_ref().filter(|_| on_c || ed.c_edited()) {
+                let scroll = if m.row >= c_h { m.row + 1 - c_h } else { 0 };
+                let room = w.saturating_sub(3);
+                for i in scroll..m.lines.len().min(scroll + c_h) {
+                    let line = &m.lines[i];
+                    let at_point = on_c && i == m.row;
+                    let base = if at_point { t.style(Face::CursorLine) } else { Style::default() };
+                    let text = t.style(Face::Context).over(base);
+                    let mut row = Row::new(base);
+                    let gutter = if at_point { t.glyphs.cursor } else { ' ' };
+                    row.push(format!("{gutter} "), t.style(Face::Gutter).over(base));
+                    match if at_point { super::render::point_parts(line, m.col, room) } else { None } {
+                        Some((before, at, after)) => {
+                            row.push(before, text).push(at, t.style(Face::Point).over(base)).push(after, text);
+                        }
+                        None => {
+                            row.push(crate::ui::width::truncate(line, room).to_string(), text);
+                        }
+                    }
+                    visible.push(row);
+                }
+                let n = ed.file.regions.len();
+                let pos = if on_c { m.position() } else { format!("{}/{}", (ed.cursor + 1).min(n), n) };
+                return (visible, Self::resolve_position(ed, pos));
+            }
             let result = ed.file.result_lines();
             // keep the current difference near the top of the C window
             let first = result.iter().position(|(_, c, _)| *c == Some(ed.cursor)).unwrap_or(0);
@@ -727,6 +1120,14 @@ impl App {
             }
         }
         let n = ed.file.regions.len();
-        (visible, format!("{}/{}", (ed.cursor + 1).min(n), n))
+        (visible, Self::resolve_position(ed, format!("{}/{}", (ed.cursor + 1).min(n), n)))
+    }
+
+    /// The mode line's position: POS, with the selected page in front.
+    fn resolve_position(ed: &ResolveEdit, pos: String) -> String {
+        match ed.page {
+            Some(p) => format!("{} {pos}", p.name()),
+            None => pos,
+        }
     }
 }

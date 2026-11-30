@@ -249,6 +249,30 @@ impl Message {
         self.col += 1;
     }
 
+    /// Insert TEXT (possibly several lines) at the point as ONE undo step
+    /// (a yank); the point ends up after the inserted text.
+    pub fn insert_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.save(EditKind::Other);
+        self.last_edit = None;
+        let line = &mut self.lines[self.row];
+        let at = line.char_indices().nth(self.col).map(|(i, _)| i).unwrap_or(line.len());
+        let tail = line.split_off(at);
+        let mut parts = text.split('\n');
+        let first = parts.next().unwrap_or("");
+        line.push_str(first);
+        let mut col = self.col + first.chars().count();
+        for part in parts {
+            self.row += 1;
+            self.lines.insert(self.row, part.to_string());
+            col = part.chars().count();
+        }
+        self.lines[self.row].push_str(&tail);
+        self.col = col;
+    }
+
     /// RET: split the line at the point.
     pub fn newline(&mut self) {
         self.save(EditKind::Other);
@@ -314,6 +338,23 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn insert_text_is_one_undo_step() {
+        let mut m = Message::new("ab\ncd", '#');
+        m.row = 0;
+        m.col = 1;
+        m.insert_text("X\nY\n");
+        assert_eq!(m.lines, ["aX", "Y", "b", "cd"]);
+        assert_eq!((m.row, m.col), (2, 0));
+        m.insert_text("one");
+        assert_eq!(m.lines, ["aX", "Y", "oneb", "cd"]);
+        assert_eq!((m.row, m.col), (2, 3));
+        assert!(m.undo());
+        assert!(m.undo());
+        assert_eq!(m.lines, ["ab", "cd"]);
+        assert_eq!((m.row, m.col), (0, 1));
+    }
 
     #[test]
     fn editing() {
