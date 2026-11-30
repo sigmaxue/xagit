@@ -115,7 +115,8 @@ fn c_w_pages_visual_yank_and_modal_page_c() {
     assert_eq!(app.resolve_page(), Some("A"));
     let start = app.resolve_page_cursor().unwrap();
     // j moves the line cursor onto the first content row; V/y yanks lines
-    press(&mut app, &["j", "j", "y"]);
+    // the column-title row is pinned on top: j steps over it
+    press(&mut app, &["j", "y"]);
     assert_eq!(app.resolve_page_cursor(), Some(start + 2));
     assert_eq!(app.resolve_kill().as_deref(), Some("TOPIC-1\n"), "{}", app.message());
     press(&mut app, &["C-w", "l", "y"]);

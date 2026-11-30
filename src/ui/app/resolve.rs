@@ -754,8 +754,18 @@ impl App {
     fn resolve_page_move(&mut self, d: isize) {
         let h = self.view_body_h().max(1) as usize;
         let Some(ed) = self.resolve.as_mut() else { return };
-        let total = Self::resolve_display_len(&ed.file);
-        ed.pcur = (ed.pcur as isize + d).clamp(0, (total as isize - 1).max(0)) as usize;
+        let view = ed.file.view();
+        let total = view.len();
+        let last = (total as isize - 1).max(0);
+        let mut p = (ed.pcur as isize + d).clamp(0, last);
+        // the column-title rows are pinned on top, not in the content: the
+        // line cursor steps over them (back the other way at an edge)
+        let title = |p: isize| matches!(view.get(p as usize), Some(crate::ui::resolve::ViewLine::Columns));
+        if title(p) {
+            let step = if d >= 0 { 1 } else { -1 };
+            p = if (0..=last).contains(&(p + step)) { p + step } else { p - step };
+        }
+        ed.pcur = p.clamp(0, last) as usize;
         if ed.pcur < ed.top {
             ed.top = ed.pcur;
         } else if ed.pcur >= ed.top + h {
@@ -1229,10 +1239,11 @@ impl App {
         let (top_h, c_h) = Self::resolve_split(body);
         let total = rows.len();
         let top = ed.top.min(total.saturating_sub(1));
-        // the "A: … │ B: …" titles stay pinned on the first row while the
-        // page scrolls (unless that row already is a column-title row)
+        // the "A: … │ B: …" titles are pinned on the first row; the
+        // per-conflict title rows are not drawn in the content, so they
+        // never show up a second time while the page scrolls
         let view = ed.file.view();
-        let pin = top_h > 1 && !matches!(view.get(top), Some(ViewLine::Columns));
+        let pin = top_h > 1;
         let mut visible: Vec<Row> = Vec::new();
         if pin {
             let star = |p: ResolvePage| if focus == Some(p) { "*" } else { "" };
@@ -1243,7 +1254,14 @@ impl App {
             titles.push(fit(&format!("B{}: {}", star(ResolvePage::B), ed.b_name)), heading);
             visible.push(titles);
         }
-        visible.extend(rows.into_iter().skip(top).take(top_h - usize::from(pin)));
+        visible.extend(
+            rows.into_iter()
+                .enumerate()
+                .skip(top)
+                .filter(|(i, _)| !pin || !matches!(view.get(*i), Some(ViewLine::Columns)))
+                .map(|(_, r)| r)
+                .take(top_h - usize::from(pin)),
+        );
         if c_h > 0 {
             while visible.len() < top_h {
                 visible.push(Row::text(String::new(), Style::default()));
