@@ -116,6 +116,37 @@ fn branch_checkout_default_and_new() {
     assert_eq!(head(&g), "fresh");
 }
 
+/// magit-branch-checkout guards with (magit-anything-modified-p t): a
+/// dirty submodule gitlink is ignored, so checking out a remote branch is
+/// not blocked the way a real file change is.
+#[test]
+fn checkout_remote_ignores_dirty_submodule() {
+    let (_u, _td, g) = with_remote();
+    let std = TempDir::new().unwrap();
+    let sub = std.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    git_init(&sub);
+    let s = Git::discover(&sub).unwrap();
+    write(&s, "a", "1");
+    git(&s, &["add", "a"]);
+    git(&s, &["commit", "-qm", "one"]);
+    write(&s, "a", "2");
+    git(&s, &["commit", "-qam", "two"]);
+    git(&g, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub.to_string_lossy(), "lib"]);
+    git(&g, &["commit", "-qm", "add lib"]);
+    let lib = Git::discover(&g.toplevel.join("lib")).unwrap();
+    git(&lib, &["checkout", "-q", "HEAD~1"]);
+    git(&g, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+    assert_eq!(g.unstaged_files(), vec!["lib".to_string()]);
+    assert!(!g.anything_modified_ignore_submodules());
+
+    let mut app = App::new(g.clone());
+    app.script_answers(&["origin/feature"]);
+    press(&mut app, &["b", "l"]);
+    assert_ne!(app.message(), "Cannot checkout when there are uncommitted changes");
+    assert_eq!(head(&g), "feature", "{}", app.message());
+}
+
 #[test]
 fn checkout_remote_branch_detaches() {
     let (_u, _td, g) = with_remote();

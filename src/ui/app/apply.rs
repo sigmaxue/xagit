@@ -368,8 +368,11 @@ impl App {
             };
             (choice, start)
         };
-        let modified = !self.git.staged_files().is_empty() || !self.git.unstaged_files().is_empty();
-        if modified && !args.iter().any(|a| a == "--merge") {
+        // magit-branch-checkout guards with (magit-anything-modified-p t):
+        // dirty submodule gitlinks are ignored, because `git checkout -b`
+        // does not refuse to switch for them. Ordinary staged/unstaged
+        // file changes still block, unless --merge was given.
+        if self.git.anything_modified_ignore_submodules() && !args.iter().any(|a| a == "--merge") {
             self.set_msg("Cannot checkout when there are uncommitted changes");
             return Ok(());
         }

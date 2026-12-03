@@ -773,6 +773,15 @@ impl Git {
         !self.staged_files().is_empty()
     }
 
+    /// magit-anything-modified-p with IGNORE-SUBMODULES = t. Magit's
+    /// branch-checkout guard uses this: a dirty submodule gitlink does not
+    /// make `git checkout -b` refuse to switch, so only real file changes
+    /// count here.
+    pub fn anything_modified_ignore_submodules(&self) -> bool {
+        !self.git_ok(&["diff", "--quiet", "--cached", "--ignore-submodules"])
+            || !self.git_ok(&["diff", "--quiet", "--ignore-submodules"])
+    }
+
     /// Rebase / merge / revert / cherry-pick in progress?
     pub fn merge_in_progress(&self) -> bool {
         self.gitdir.join("MERGE_HEAD").exists()
