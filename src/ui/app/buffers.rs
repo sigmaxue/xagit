@@ -401,12 +401,17 @@ impl App {
                 target = self.git.main_branch();
             }
             let target = target.filter(|t| *t != branch);
+            // magit-read-char-case: one key, no RET. The choices are part
+            // of the prompt; "c" is only offered when there is a target.
             let prompt = match &target {
-                Some(t) => format!("Branch {branch} is checked out.  [d]etach HEAD & delete, [c]heckout {t} & delete, [a]bort"),
-                None => format!("Branch {branch} is checked out.  [d]etach HEAD & delete, [a]bort"),
+                Some(t) => format!("Branch {branch} is checked out.  [d]etach HEAD & delete, [c]heckout {t} & delete, or [a]bort "),
+                None => format!("Branch {branch} is checked out.  [d]etach HEAD & delete, or [a]bort "),
             };
-            let answer = self.read_line_prompt(&prompt, None)?.unwrap_or_default();
-            let checkout = match (answer.chars().next(), &target) {
+            let answer = match &target {
+                Some(_) => self.read_char_choice(&prompt, &['d', 'c', 'a'])?,
+                None => self.read_char_choice(&prompt, &['d', 'a'])?,
+            };
+            let checkout = match (answer, &target) {
                 (Some('d'), _) => None,
                 (Some('c'), Some(t)) => Some(t.clone()),
                 _ => {

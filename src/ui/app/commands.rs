@@ -394,12 +394,13 @@ impl App {
                 let commit = self.commit_at_point();
                 if let Some(c) = &commit {
                     if rebase && !self.git.is_ancestor(c, "HEAD") {
+                        // magit-read-char-case: one key, no RET
                         let prompt = format!(
-                            "{} isn't an ancestor of HEAD.  [c]reate without rebasing, [s]elect other, [a]bort",
+                            "{} isn't an ancestor of HEAD.  [c]reate without rebasing, [s]elect other, or [a]bort ",
                             self.git.rev_short(c)
                         );
-                        let answer = self.read_line_prompt(&prompt, None)?.unwrap_or_default();
-                        let rebase = match answer.chars().next() {
+                        let answer = self.read_char_choice(&prompt, &['c', 's', 'a'])?;
+                        let rebase = match answer {
                             Some('c') => false,
                             Some('s') => true,
                             _ => {

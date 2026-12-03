@@ -41,7 +41,7 @@ fn current_branch() {
     delete(&mut app, &["feature", "a"]);
     assert_eq!(
         app.prompts(),
-        ["Delete branch", "Branch feature is checked out.  [d]etach HEAD & delete, [c]heckout master & delete, [a]bort"]
+        ["Delete branch", "Branch feature is checked out.  [d]etach HEAD & delete, [c]heckout master & delete, or [a]bort "]
     );
     assert_eq!(app.message(), "Abort");
     assert!(has_ref(&g, "refs/heads/feature"));
@@ -51,6 +51,35 @@ fn current_branch() {
     assert_eq!(prompts_since(&app, n)[2], "Delete unmerged branch feature? (y or n) ");
     assert_eq!(g.current_branch().as_deref(), Some("master"));
     assert!(!has_ref(&g, "refs/heads/feature"));
+}
+
+/// magit-read-char-case: the choice is one key, without RET.
+#[test]
+fn the_choice_is_a_single_key() {
+    let (_td, g, _) = repo_with_commit();
+    git(&g, &["checkout", "-q", "-b", "topic"]);
+    let mut app = App::new(g.clone());
+    app.script_answers(&["topic"]);
+    // the key alone answers the "[d]etach ..." prompt (no RET)
+    app.script_keys(&["d"]);
+    app.press("b").unwrap();
+    app.press("k").unwrap();
+    assert_eq!(app.message(), "deleted topic", "{:?}", app.prompts());
+    assert_eq!(g.current_branch(), None);
+    assert!(!has_ref(&g, "refs/heads/topic"));
+    // c: one key too, and it checks the target out
+    git(&g, &["checkout", "-q", "-b", "wip"]);
+    commit(&g, "w.txt", "wip");
+    let mut app = App::new(g.clone());
+    // wip is HEAD: no unmerged check yet, then "c" (one key) checks out
+    // master, and the second unmerged check (into master) asks "y"
+    app.script_answers(&["wip"]);
+    app.script_keys(&["c"]);
+    app.script_keys(&["y"]);
+    app.press("b").unwrap();
+    app.press("k").unwrap();
+    assert_eq!(g.current_branch().as_deref(), Some("master"), "{:?}", app.prompts());
+    assert!(!has_ref(&g, "refs/heads/wip"));
 }
 
 #[test]
@@ -78,7 +107,7 @@ fn detach_and_delete() {
     git(&g, &["checkout", "-q", "master"]);
     let n = app.prompts().len();
     delete(&mut app, &["master", "a"]);
-    assert_eq!(prompts_since(&app, n)[1], "Branch master is checked out.  [d]etach HEAD & delete, [a]bort");
+    assert_eq!(prompts_since(&app, n)[1], "Branch master is checked out.  [d]etach HEAD & delete, or [a]bort ");
 }
 
 /// A clone of a repository with the branches x and y (at master).
