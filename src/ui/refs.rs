@@ -315,15 +315,9 @@ impl Refs<'_> {
             // the "(gone)" marker sits in the upstream column, after the
             // focus/name/counts/padding; paint_ref would leave it plain
             let upstream_at = focus.len() + l.pretty.len() + l.ahead.len() + pad.len() + l.behind.len();
-            let gone = if l.no_remote && !l.upstream.is_empty() {
-                // the remote does not exist: the whole upstream is red
-                Some((upstream_at, upstream_at + l.upstream.trim_end().len()))
-            } else {
-                l.gone.then(|| l.upstream.find("(gone)").map(|i| {
-                    let a = upstream_at + i;
-                    (a, a + "(gone)".len())
-                })).flatten()
-            };
+            // a gone upstream (its remote-tracking ref was deleted, or its
+            // remote does not exist) is shown whole in red: <remote>/<branch> (gone)
+            let gone = (l.gone && !l.upstream.is_empty()).then(|| (upstream_at, upstream_at + l.upstream.trim_end().len()));
             match &l.branch {
                 Some(b) => {
                     let kind = LineKind::Ref { kind: RefKind::Local, name: b.clone() };

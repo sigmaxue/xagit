@@ -112,14 +112,15 @@ fn gone_upstream_is_marked() {
     let t = texts(&app);
     assert!(t.iter().any(|l| l.contains("origin/master (gone)")), "{t:?}");
     let line = app.visible_lines().iter().find(|l| l.text.contains("origin/master (gone)")).unwrap();
+    // the whole <remote>/<branch> (gone), not just the marker
     assert!(
-        line.faces.iter().any(|&(a, b, f)| &line.text[a..b] == "(gone)" && f == Face::UpstreamGone),
+        line.faces.iter().any(|&(a, b, f)| &line.text[a..b] == "origin/master (gone)" && f == Face::UpstreamGone),
         "{:?}", line.faces
     );
 }
 
 /// A branch whose upstream remote is not configured (no remote.<name>):
-/// the whole upstream is red, not just the "(gone)" after it.
+/// the whole upstream is red too.
 #[test]
 fn missing_remote_is_red() {
     use xagit_lib::ui::theme::Face;
@@ -133,12 +134,15 @@ fn missing_remote_is_red() {
         line.faces.iter().any(|&(a, b, f)| &line.text[a..b] == "nope/master (gone)" && f == Face::UpstreamGone),
         "{:?}", line.faces
     );
-    // a configured remote whose tracking ref is merely gone: only "(gone)"
+    // a configured remote whose tracking ref is merely gone: red as well
     git(&g, &["config", "branch.master.remote", "origin"]);
     git(&g, &["update-ref", "-d", "refs/remotes/origin/master"]);
     let app = refs(&g);
     let line = app.visible_lines().iter().find(|l| l.text.contains("origin/master (gone)")).unwrap();
-    assert!(line.faces.iter().all(|&(a, b, f)| f != Face::UpstreamGone || &line.text[a..b] == "(gone)"), "{:?}", line.faces);
+    assert!(
+        line.faces.iter().any(|&(a, b, f)| &line.text[a..b] == "origin/master (gone)" && f == Face::UpstreamGone),
+        "{:?}", line.faces
+    );
 }
 
 #[test]
