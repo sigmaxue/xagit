@@ -137,6 +137,9 @@ struct Local {
     upstream: String,
     /// `%(upstream:track)` said [gone]: the tracking ref was deleted
     gone: bool,
+    /// the upstream's remote is not configured at all (no `remote.<name>`):
+    /// the whole upstream is shown in red
+    no_remote: bool,
     msg: String,
 }
 
@@ -249,8 +252,34 @@ impl Refs<'_> {
                 (None, _) => String::new(),
             },
             gone,
+            no_remote: false,
             msg: get(9).unwrap_or_default().to_string(),
             branch,
+        }
+    }
+
+    /// A branch configured to track a remote that does not exist (no
+    /// `remote.<name>` section) has no upstream for git, so
+    /// `%(upstream)` is empty: show what it is configured with, in red.
+    fn mark_missing_remotes(&self, lines: &mut [Local]) {
+        let remotes = self.g.remotes();
+        let cfg = self
+            .g
+            .git_lines_pub(&["config", "--get-regexp", r"^branch\..*\.(remote|merge)$"]);
+        for l in lines.iter_mut().filter(|l| l.upstream.is_empty()) {
+            let Some(b) = &l.branch else { continue };
+            let get = |k: &str| {
+                let key = format!("branch.{b}.{k} ");
+                cfg.iter().find_map(|c| c.strip_prefix(key.as_str())).map(str::to_string)
+            };
+            let (Some(r), Some(m)) = (get("remote"), get("merge")) else { continue };
+            // "." is a local upstream; a URL is a remote needing no section
+            if r == "." || r.contains(['/', ':']) || remotes.contains(&r) {
+                continue;
+            }
+            l.upstream = format!("{r}/{} (gone) ", m.strip_prefix("refs/heads/").unwrap_or(&m));
+            l.gone = true;
+            l.no_remote = true;
         }
     }
 
@@ -269,6 +298,7 @@ impl Refs<'_> {
             .map(|l| self.format_local(l))
             .filter(|l| l.branch.as_deref().is_none_or(self.show))
             .collect();
+        self.mark_missing_remotes(&mut lines);
         if self.g.current_branch().is_none() {
             let subject = self.g.git_string(&["log", "-1", "--no-walk", "--format=%s", "HEAD", "--"]).unwrap_or_default();
             lines.insert(0, self.format_local(&format!("*\0\0\0\0\0\0\0\0\0{subject}")));
@@ -285,10 +315,15 @@ impl Refs<'_> {
             // the "(gone)" marker sits in the upstream column, after the
             // focus/name/counts/padding; paint_ref would leave it plain
             let upstream_at = focus.len() + l.pretty.len() + l.ahead.len() + pad.len() + l.behind.len();
-            let gone = l.gone.then(|| l.upstream.find("(gone)").map(|i| {
-                let a = upstream_at + i;
-                (a, a + "(gone)".len())
-            })).flatten();
+            let gone = if l.no_remote && !l.upstream.is_empty() {
+                // the remote does not exist: the whole upstream is red
+                Some((upstream_at, upstream_at + l.upstream.trim_end().len()))
+            } else {
+                l.gone.then(|| l.upstream.find("(gone)").map(|i| {
+                    let a = upstream_at + i;
+                    (a, a + "(gone)".len())
+                })).flatten()
+            };
             match &l.branch {
                 Some(b) => {
                     let kind = LineKind::Ref { kind: RefKind::Local, name: b.clone() };
