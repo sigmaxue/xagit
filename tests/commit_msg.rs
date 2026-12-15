@@ -228,3 +228,14 @@ fn undo_restores_typing_and_kills() {
     app.press("C-/").unwrap();
     assert!(app.commit_msg_text().unwrap().contains("again"), "{}", app.commit_msg_text().unwrap());
 }
+
+#[test]
+fn q_is_typed_like_any_letter() {
+    let (_td, g) = repo();
+    staged_change(&g);
+    let mut app = App::new(g.clone());
+    press(&mut app, &["c", "c"]);
+    type_line(&mut app, "quick queue");
+    assert!(app.commit_msg_text().unwrap().starts_with("quick queue"), "{}", app.commit_msg_text().unwrap());
+    assert_eq!(app.mode(), &BufferMode::Commit);
+}

@@ -252,7 +252,6 @@ impl App {
                 self.view_text = Some((self.text_edit_title().unwrap_or_default(), HELP.into()));
                 self.view_scroll = 0;
             }
-            (false, "q") => self.set_msg("q is undefined (C-c C-k cancels, C-x C-c quits)"),
             (false, c) if c.chars().count() == 1 => {
                 let ch = c.chars().next().unwrap();
                 m.insert(ch);
