@@ -45,6 +45,10 @@
 (require 'term)
 (require 'cl-lib)
 
+;; Defined (without a default) by term.el; silence the byte compiler.
+(defvar term-height)
+(defvar term-width)
+
 ;; posframe is an optional dependency (used only when installed).
 (declare-function posframe-show "posframe")
 (declare-function posframe-delete "posframe")
@@ -102,6 +106,16 @@ to this key; C-c / C-x are then passed straight through to the TUI."
   :type 'character
   :group 'xagit)
 
+(defcustom xagit-sync-frames t
+  "Deliver a whole xagit repaint to `term' at once.
+xagit wraps each repaint in CSI ? 2026 h/l (Begin/End Synchronized
+Update), but Emacs' term.el ignores those.  When its process filter is
+called with only part of a frame the half-drawn screen becomes visible
+for a moment: flicker, and sometimes a screen that is not complete.
+NIL disables the frame filter and uses `term-emulate-terminal' directly."
+  :type 'boolean
+  :group 'xagit)
+
 (defvar-local xagit--window-configuration nil
   "Window layout to restore when the xagit buffer is closed.")
 (defvar-local xagit--frame nil
@@ -110,6 +124,11 @@ to this key; C-c / C-x are then passed straight through to the TUI."
   "Non-nil when this buffer is shown via posframe.")
 (defvar xagit--raw-map nil
   "Keymap used by xagit terminal buffers (C-c / C-x passed through).")
+
+(defconst xagit--sync-begin "\e[?2026h"
+  "CSI Begin Synchronized Update, sent by xagit before each repaint.")
+(defconst xagit--sync-end "\e[?2026l"
+  "CSI End Synchronized Update, sent by xagit after each repaint.")
 
 ;;; Internal helpers
 
@@ -157,6 +176,76 @@ to this key; C-c / C-x are then passed straight through to the TUI."
   "Return (memoized) xagit terminal keymap."
   (or xagit--raw-map (setq xagit--raw-map (xagit--make-raw-map))))
 
+;;; Frame-at-a-time process filter
+
+(defun xagit--flush-pending (proc)
+  "Give `term-emulate-terminal' any output still held for PROC.
+A safety net for the (normally impossible) case that xagit stops in the
+middle of a synchronized frame, so the display never stays incomplete."
+  (process-put proc 'xagit-flush-timer nil)
+  (let ((acc (process-get proc 'xagit-pending)))
+    (when (and acc (> (length acc) 0)
+               (buffer-live-p (process-buffer proc)))
+      (process-put proc 'xagit-pending nil)
+      (term-emulate-terminal proc acc))))
+
+(defun xagit--term-filter (proc str)
+  "Feed STR to `term-emulate-terminal' one whole xagit frame at a time.
+xagit flushes a repaint as `BeginSynchronizedUpdate', every changed row,
+`EndSynchronizedUpdate'.  Emacs can call a process filter with a partial
+read, and term.el ignores the CSI ? 2026 markers, so without this the
+intermediate state (only some rows repainted) is displayed: that is the
+flicker and the occasionally incomplete screen.  Output outside a frame
+(minibuffer prompts, the alternate screen) is passed through at once."
+  (let ((acc (concat (or (process-get proc 'xagit-pending) "") str))
+        (done nil))
+    (while (not done)
+      (let ((b (string-match (regexp-quote xagit--sync-begin) acc))
+            (e (string-match (regexp-quote xagit--sync-end) acc)))
+        (cond
+         ;; A complete frame: everything up to its end, in ONE call.
+         ((and e (or (null b) (< b e)))
+          (let ((n (+ e (length xagit--sync-end)))
+                (timer (process-get proc 'xagit-flush-timer)))
+            (when timer (cancel-timer timer))
+            (process-put proc 'xagit-flush-timer nil)
+            (term-emulate-terminal proc (substring acc 0 n))
+            (setq acc (substring acc n))))
+         ;; A frame has begun but not ended: wait for the rest of it.
+         (b
+          (setq done t)
+          (unless (process-get proc 'xagit-flush-timer)
+            (process-put proc 'xagit-flush-timer
+                         (run-at-time 0.2 nil #'xagit--flush-pending proc))))
+         ;; No frame in progress: ordinary output goes straight through.
+         (t
+          (setq done t)
+          (when (> (length acc) 0)
+            (term-emulate-terminal proc acc)
+            (setq acc nil))))))
+    (process-put proc 'xagit-pending
+                 (if (and acc (> (length acc) 0)) acc nil))))
+
+;;; Sizing
+
+(defun xagit--sync-size (buffer)
+  "Make the PTY, term.el and the window showing BUFFER agree on the size.
+`make-term' runs `stty rows/columns' before `xagit--display' has made
+the floating window, so the PTY can be larger than that window: xagit
+then paints rows the window cannot show.  Tell term.el and the PTY the
+real size; the SIGWINCH makes xagit repaint itself at that size."
+  (when (buffer-live-p buffer)
+    (let ((win (get-buffer-window buffer t))
+          (proc (get-buffer-process buffer)))
+      (when (and (window-live-p win) (process-live-p proc))
+        (with-current-buffer buffer
+          (with-selected-window win
+            (let ((h (max 2 (floor (window-screen-lines))))
+                  (w (max 20 (window-max-chars-per-line))))
+              (unless (and (= term-height h) (= term-width w))
+                (term-reset-size h w))
+              (set-process-window-size proc h w))))))))
+
 ;;; Display
 
 (defun xagit--geometry ()
@@ -189,6 +278,7 @@ to this key; C-c / C-x are then passed straight through to the TUI."
                      :min-width w :min-height h)
       (let ((frame (posframe--get-posframe buffer)))
         (when (frame-live-p frame) (select-frame-set-input-focus frame)))
+      (run-at-time 0 nil #'xagit--sync-size buffer)
       (lambda () (posframe-delete buffer)))
      ;; Fallback: an exclusive large window, layout restored on close.
      (t
@@ -197,6 +287,7 @@ to this key; C-c / C-x are then passed straight through to the TUI."
           (setq xagit--window-configuration config))
         (delete-other-windows)
         (switch-to-buffer buffer)
+        (run-at-time 0 nil #'xagit--sync-size buffer)
         (lambda ()
           (when (and xagit--window-configuration
                      (window-configuration-p xagit--window-configuration))
@@ -216,7 +307,10 @@ to this key; C-c / C-x are then passed straight through to the TUI."
     ;; kill the buffer (and its process)
     (when (buffer-live-p buffer)
       (let ((proc (get-buffer-process buffer)))
-        (when (and proc (process-live-p proc)) (delete-process proc)))
+        (when proc
+          (let ((timer (process-get proc 'xagit-flush-timer)))
+            (when timer (cancel-timer timer)))
+          (when (process-live-p proc) (delete-process proc))))
       (kill-buffer buffer))))
 
 (defvar-local xagit--cleanup-fn nil
@@ -233,9 +327,16 @@ to this key; C-c / C-x are then passed straight through to the TUI."
 
 ;;; Live process reuse
 
+(defun xagit--buffer ()
+  "Return the xagit terminal buffer, if any.
+make-term surrounds NAME with stars, so a xagit-buffer-name of
+*xagit* actually creates **xagit**; accept both."
+  (or (get-buffer xagit-buffer-name)
+      (get-buffer (concat "*" xagit-buffer-name "*"))))
+
 (defun xagit--live-buffer ()
   "Return the running xagit buffer, if any."
-  (let ((buf (get-buffer xagit-buffer-name)))
+  (let ((buf (xagit--buffer)))
     (and buf (get-buffer-process buf)
          (process-live-p (get-buffer-process buf))
          buf)))
@@ -260,6 +361,14 @@ itself walks up to the git toplevel.  Quit xagit with C-x C-c."
             (term-char-mode)
             ;; C-c / C-x / C-g pass straight through to xagit
             (use-local-map (xagit--raw-map))
+            ;; one whole repaint per redisplay: no flicker / torn frames
+            (when xagit-sync-frames
+              (let ((proc (get-buffer-process buffer)))
+                (when proc (set-process-filter proc #'xagit--term-filter))))
+            ;; term.el reads big chunks: don't let adaptive buffering split
+            ;; a frame's output over several filter calls needlessly
+            (setq-local process-adaptive-read-buffering nil)
+            (add-hook 'window-size-change-functions #'xagit--window-size-change nil t)
             (setq xagit--cleanup-fn (xagit--display buffer))
             (setq mode-line-format
                   '("  " mode-line-buffer-identification
@@ -268,6 +377,12 @@ itself walks up to the git toplevel.  Quit xagit with C-x C-c."
               (when proc
                 (set-process-sentinel proc (xagit--sentinel buffer))
                 (set-process-query-on-exit-flag proc nil)))))))))
+
+(defun xagit--window-size-change (_frame)
+  "Keep the xagit PTY in sync when its window changes size."
+  (let ((buf (xagit--buffer)))
+    (when (and buf (get-buffer-window buf t))
+      (xagit--sync-size buf))))
 
 (defun xagit--focus (buffer)
   "Focus the window/frame showing BUFFER."
@@ -281,7 +396,7 @@ itself walks up to the git toplevel.  Quit xagit with C-x C-c."
 (defun xagit-quit ()
   "Close the running xagit window and buffer."
   (interactive)
-  (let ((buf (get-buffer xagit-buffer-name)))
+  (let ((buf (xagit--buffer)))
     (if buf (xagit--cleanup buf) (message "No xagit window is open"))))
 
 (provide 'xagit)

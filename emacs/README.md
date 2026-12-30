@@ -14,7 +14,11 @@
 - **按键原样透传**：把 term 的 escape 键从 `C-c` 挪到 `C-^`，于是 xagit 的
   `C-c C-c`（提交/保存）、`C-c C-k`（取消）、`C-x C-c`（退出）、`C-g`（中止）都能收到；
   要用 Emacs 的 term 命令时按 `C-^` 前缀（如 `C-^ b` 切 buffer）。
-- **自动清理**：xagit 进程退出（sentinel）时关闭窗口/frame 并杀掉 term buffer。
+- **整帧刷新、无闪烁**：xagit 每次重绘都包在 `CSI ? 2026 h/l`（同步更新）里，
+  但 Emacs 的 `term.el` 会忽略该标记且可能分批调用进程过滤器。插件用
+  `xagit--term-filter` 攒够一整帧再一次性交给 `term-emulate-terminal`，
+  避免只画了一半的状态被显示；并把窗口实际尺寸同步给 `term.el` 和 PTY
+  （启动、窗口变化时），避免绘制超出窗口而显示不全。
 - 已在 Emacs 30.2 的终端（`-nw`）里用真实 PTY 实测：TUI 渲染、按键、
   `C-x C-c` 退出均正常。
 
@@ -66,6 +70,7 @@ xagit 内部：`h`/`?` 命令总览、`s`/`u` 暂存/取消、`c c` 提交、`g`
 | `xagit-posframe` | `t` | GUI 且装有 posframe 时用浮动 frame |
 | `xagit-buffer-name` | `"*xagit*"` | term buffer 名 |
 | `xagit-term-escape-key` | `?\C-^` | term escape 键（避开 xagit 用的 `C-c`） |
+| `xagit-sync-frames` | `t` | 攒够一整帧再交给 term.el，消除刷新闪烁；`nil` 用原生过滤器 |
 
 示例：始终在 git 根打开（配合 `magit`/`vc` 或纯 git 调用）：
 
@@ -88,6 +93,9 @@ xagit 自身的环境变量（`XAGIT_COLOR`、`XAGIT_THEME`、`XAGIT_ASCII`、`T
 - **窗口没恢复 / 残留 `*xagit*` buffer** — `M-x xagit-quit` 手动清理。
 - **GUI 下想真浮动** — 安装 posframe 并确认 `xagit-posframe` 非 nil；终端 Emacs 无 child frame，
   自动用独占窗口。
+- **刷新闪烁 / 偶尔显示不全** — 确认 `xagit-sync-frames` 非 nil（默认），且没有其它配置
+  覆盖该 term buffer 的 `process-filter`；窗口尺寸变化后插件会自动重设 PTY 尺寸。
+  排错时可设 `xagit-sync-frames` 为 nil 对比。
 - **`C-s` 在 xagit 里无反应** — 部分终端把 `C-s` 用于 XOFF 流控，启动 Emacs 前 `stty -ixon`。
 
 ## 关于按键透传的说明
