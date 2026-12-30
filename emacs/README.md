@@ -13,7 +13,8 @@
   退出后 `set-window-configuration` 恢复原布局。
 - **按键原样透传**：把 term 的 escape 键从 `C-c` 挪到 `C-^`，于是 xagit 的
   `C-c C-c`（提交/保存）、`C-c C-k`（取消）、`C-x C-c`（退出）、`C-g`（中止）都能收到；
-  要用 Emacs 的 term 命令时按 `C-^` 前缀（如 `C-^ b` 切 buffer）。
+  `C-x C-c` 单独绑定为一次性发送两个控制字节（`xagit--send-quit`），避免 Emacs
+  把第二个 `C-c` 当作全局前缀；要用 Emacs 的 term 命令时按 `C-^` 前缀（如 `C-^ b` 切 buffer）。
 - **整帧刷新、无闪烁**：xagit 每次重绘都包在 `CSI ? 2026 h/l`（同步更新）里，
   但 Emacs 的 `term.el` 会忽略该标记且可能分批调用进程过滤器。插件用
   `xagit--term-filter` 攒够一整帧再一次性交给 `term-emulate-terminal`，
@@ -88,8 +89,10 @@ xagit 自身的环境变量（`XAGIT_COLOR`、`XAGIT_THEME`、`XAGIT_ASCII`、`T
 ## 排错
 
 - **"xagit executable not found"** — 设置 `xagit-executable` 为绝对路径，或把 xagit 装进 `exec-path`。
-- **按 `C-x C-c` 退出了 Emacs** — 说明 term 在 line/escape 模式；本插件默认 char-mode + 透传，
-  若被其它配置改回，执行 `M-x term-char-mode` 或检查 `xagit-term-escape-key`。
+- **按 `C-x C-c` 退出了 Emacs / xagit 没退出** — 说明 term 在 line/escape 模式或
+  `xagit--raw-map` 被改回；本插件默认 char-mode + 透传，且把 `C-x C-c` 绑为
+  `xagit--send-quit`。若被其它配置改回，执行 `M-x term-char-mode`，检查
+  `xagit-term-escape-key` 和该 buffer 的 local keymap。
 - **窗口没恢复 / 残留 `*xagit*` buffer** — `M-x xagit-quit` 手动清理。
 - **GUI 下想真浮动** — 安装 posframe 并确认 `xagit-posframe` 非 nil；终端 Emacs 无 child frame，
   自动用独占窗口。

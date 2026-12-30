@@ -51,3 +51,24 @@
 
 (provide 'xagit-frame-test)
 ;;; xagit-frame-test.el ends here
+
+(ert-deftest xagit-quit-key-is-bound-as-a-sequence ()
+  (let ((m (xagit--raw-map)))
+    (should (eq (lookup-key m (kbd "C-x C-c")) 'xagit--send-quit))
+    (should (keymapp (lookup-key m (kbd "C-x"))))
+    ;; C-c / C-g are still raw, and the escape key is not C-c
+    (should (eq (lookup-key m (kbd "C-c")) 'term-send-raw))
+    (should (eq (lookup-key m (kbd "C-g")) 'term-send-raw))
+    (should-not (eq (lookup-key m (kbd "C-c"))
+                    (lookup-key term-raw-map (kbd "C-c"))))))
+
+(ert-deftest xagit-send-quit-sends-both-control-bytes ()
+  (xagit-test-with-proc
+   (cl-letf (((symbol-function 'term-send-raw-string)
+              (lambda (s) (push s xagit-test-chunks))))
+     (set-process-filter proc nil)
+     (with-temp-buffer
+       (let ((proc proc))
+         (cl-letf (((symbol-function 'get-buffer-process) (lambda (_) proc)))
+           (xagit--send-quit))))
+     (should (equal (car xagit-test-chunks) "\C-x\C-c")))))

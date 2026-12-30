@@ -159,13 +159,34 @@ NIL disables the frame filter and uses `term-emulate-terminal' directly."
             (t default-directory))))
     (file-name-as-directory (expand-file-name d))))
 
+(defun xagit--send-cx-other ()
+  "Forward a C-x <key> other than C-c to xagit as two control bytes."
+  (interactive)
+  (let ((keys (this-command-keys)))
+    (term-send-raw-string
+     (concat "\C-x" (string (aref keys (1- (length keys))))))))
+
+(defun xagit--send-quit ()
+  "Send C-x C-c to xagit: its save-buffers-kill-terminal key.
+Bound as an explicit sequence so Emacs never reads the second C-c as
+C-here (a prefix in `global-map'), which would close Emacs instead of
+xagit or leave the TUI with a dangling C-x-."
+  (interactive)
+  (term-send-raw-string "\C-x\C-c"))
+
 (defun xagit--make-raw-map ()
   "Build a term-raw-map copy that passes C-c / C-x straight to xagit."
   (let ((map (copy-keymap term-raw-map)))
     ;; Move the term escape prefix off C-c and onto xagit-term-escape-key.
     (define-key map (char-to-string ?\C-c) #'term-send-raw)
-    (define-key map (kbd "C-x") #'term-send-raw)
     (define-key map (kbd "C-g") #'term-send-raw)
+    ;; C-x stays a prefix here: C-x C-c is xagit's quit key and must be
+    ;; sent as one sequence (Emacs' global C-x C-c would kill Emacs), while
+    ;; every other C-x <key> is forwarded raw to the TUI.
+    (let ((cx (make-sparse-keymap)))
+      (define-key cx [t] #'xagit--send-cx-other)
+      (define-key cx (kbd "C-c") #'xagit--send-quit)
+      (define-key map (kbd "C-x") cx))
     (let ((esc (vector xagit-term-escape-key)))
       (define-key map esc (lookup-key term-raw-map (kbd "C-c")))
       ;; pressing the escape key twice sends a raw escape char
